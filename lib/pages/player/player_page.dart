@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:movie_player/watch_history.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video_player/video_player.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
 /// Plays a video from a local [videoFile] or from a network [videoUri].
 class PlayerPage extends StatefulWidget {
@@ -48,6 +49,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         : VideoPlayerController.networkUrl(widget.videoUri!);
     WidgetsBinding.instance.addObserver(this);
     _initialization = _initialize();
+    WakelockPlus.enable();
   }
 
   Future<void> _initialize() async {
@@ -182,6 +184,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     _saveWatchPosition();
     _recordHistory();
     _controller.dispose();
+    WakelockPlus.disable();
     super.dispose();
   }
 

@@ -47,6 +47,7 @@ dependencies:
   # Second video extraction path: an invisible WebView that runs the page's
   # javascript and intercepts the network requests of the player.
   flutter_inappwebview: ^6.1.5
+  wakelock_plus: ^1.8.2
 
 dev_dependencies:
   flutter_test:

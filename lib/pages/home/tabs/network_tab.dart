@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:movie_player/download_manager.dart';
 import 'package:movie_player/pages/player/player_page.dart';
 import 'package:movie_player/pages/home/tabs/tab_body.dart';
 import 'package:movie_player/link_parser.dart';
@@ -12,7 +13,7 @@ class NetworkTab extends StatefulWidget {
 }
 
 class _NetworkTabState extends State<NetworkTab> {
-  final TextEditingController _urlController = TextEditingController();
+  final TextEditingController _urlController = TextEditingController(text: "");
   final TextEditingController _titleController = TextEditingController();
 
   bool _inputError = false;
@@ -22,6 +23,11 @@ class _NetworkTabState extends State<NetworkTab> {
     _urlController.dispose();
     _titleController.dispose();
     super.dispose();
+  }
+
+  Future<void> _download() async {
+    final x = await DownloadManager.instance.start(_urlController.text);
+    if (x.status == DownloadStatus.paused)DownloadManager.instance.resume(x.id);
   }
 
   void _submit() {
@@ -93,6 +99,11 @@ class _NetworkTabState extends State<NetworkTab> {
               onPressed: _submit,
               icon: const Icon(Icons.play_arrow_rounded),
               tooltip: 'Play',
+            ),
+            IconButton(
+              onPressed: _download,
+              icon: const Icon(Icons.download_rounded),
+              tooltip: 'Download',
             ),
           ],
         ),

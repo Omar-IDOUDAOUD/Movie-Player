@@ -1,6 +1,7 @@
 // Smoke tests for the movie player app.
 
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:dir_picker/dir_picker.dart';
 import 'package:flutter/material.dart';
@@ -8,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:movie_player/download_manager.dart';
 import 'package:movie_player/main.dart';
 import 'package:movie_player/folder_repo.dart';
 import 'package:movie_player/pages/player/player_page.dart';
@@ -39,6 +41,25 @@ void main() {
   // Keep the saved preferences of one test out of the next one.
   tearDown(() => SharedPreferences.setMockInitialValues({}));
 
+  // The downloader gets a folder of its own per test, and a runner
+  // that never opens a socket: widget tests must not touch a network.
+  final downloadDirs = <Directory>[];
+  setUp(() async {
+    downloadDirs.add(await Directory.systemTemp.createTemp('mplayer_ui'));
+    DownloadManager.install(
+      DownloadManager(
+        directory: downloadDirs.last,
+        runner: (entry) async {},
+      ),
+    );
+  });
+  tearDown(() {
+    for (final dir in downloadDirs) {
+      if (dir.existsSync()) dir.deleteSync(recursive: true);
+    }
+    downloadDirs.clear();
+  });
+
   testWidgets('landing page shows the tabs and the folder button',
       (WidgetTester tester) async {
     await tester.pumpWidget(const MoviePlayer());
@@ -48,6 +69,7 @@ void main() {
     expect(find.text('Folder'), findsOneWidget);
     expect(find.text('Network'), findsOneWidget);
     expect(find.text('Web page'), findsOneWidget);
+    expect(find.text('Downloads'), findsOneWidget);
     expect(find.text('History'), findsOneWidget);
     expect(find.byTooltip('Toggle theme'), findsOneWidget);
     // The first tab is the folder one.
@@ -459,7 +481,8 @@ void main() {
     // query — with dismiss and play buttons to its right.
     expect(find.byKey(const ValueKey('video-offer-toast')), findsOneWidget);
     expect(find.text('Play This Video?'), findsOneWidget);
-    expect(find.text('cdn.example.com/.../the-thing.mp4'), findsOneWidget);
+    expect(find.text('https://cdn.example.com/movies/the-thing.mp4'),
+        findsOneWidget);
     expect(find.byTooltip('Dismiss'), findsOneWidget);
     expect(find.byIcon(Icons.play_circle_fill_rounded), findsOneWidget);
     expect(find.byTooltip('Play'), findsOneWidget);
@@ -501,7 +524,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('browser-tab-0')));
     await tester.pump();
     expect(find.byKey(const ValueKey('video-offer-toast')), findsOneWidget);
-    expect(find.text('cdn.example.com/a.mp4'), findsOneWidget);
+    expect(find.text('https://cdn.example.com/a.mp4'), findsOneWidget);
   });
 
   testWidgets('dismissing hides the card but keeps the video listed',
@@ -526,9 +549,12 @@ void main() {
     await tester.tap(find.byTooltip('Found videos'));
     await tester.pumpAndSettle();
     expect(find.text('Found videos'), findsOneWidget);
-    expect(find.text('cdn.example.com/.../the-thing.mp4'), findsOneWidget);
+    expect(
+      find.text('https://cdn.example.com/movies/the-thing.mp4'),
+      findsOneWidget,
+    );
 
-    await tester.tap(find.text('cdn.example.com/.../the-thing.mp4'));
+    await tester.tap(find.text('https://cdn.example.com/movies/the-thing.mp4'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.byType(PlayerPage), findsOneWidget);
@@ -545,16 +571,93 @@ void main() {
 
     // The card always shows the last found video, the first is only
     // on the list behind the badge.
-    expect(find.text('cdn.example.com/a.mp4'), findsNothing);
-    expect(find.text('cdn.example.com/b.mp4'), findsOneWidget);
+    expect(find.text('https://cdn.example.com/a.mp4'), findsNothing);
+    expect(find.text('https://cdn.example.com/b.mp4'), findsOneWidget);
     expect(find.text('2'), findsOneWidget);
 
     await tester.tap(find.byTooltip('Found videos'));
     await tester.pumpAndSettle();
     expect(find.text('Found videos'), findsOneWidget);
-    expect(find.text('cdn.example.com/a.mp4'), findsOneWidget);
+    expect(find.text('https://cdn.example.com/a.mp4'), findsOneWidget);
     // Both are listed, the offered one among them.
     expect(find.byType(ListTile), findsNWidgets(2));
+  });
+
+  // ----------------------------------------------------------- downloads
+
+  testWidgets('the offer can be downloaded from the card',
+      (WidgetTester tester) async {
+    await openBrowser(tester);
+
+    browserState(tester).debugShowVideoOffer(
+      'https://cdn.example.com/movies/the-thing.mp4',
+    );
+    await tester.pump();
+
+    await tester.tap(find.byTooltip('Download'));
+    await tester.pumpAndSettle();
+
+    // The card stays up (it still plays or dismisses) and the
+    // download is on the list with the name of its last path node.
+    expect(find.byKey(const ValueKey('video-offer-toast')), findsOneWidget);
+    expect(DownloadManager.instance.entries, hasLength(1));
+    expect(DownloadManager.instance.entries.single.fileName, 'the-thing.mp4');
+    expect(DownloadManager.instance.entries.single.pageTitle, isNull);
+  });
+
+  testWidgets('every found video can be downloaded from the list',
+      (WidgetTester tester) async {
+    await openBrowser(tester);
+
+    browserState(tester).debugShowVideoOffer('https://cdn.example.com/a.mp4');
+    await tester.pump();
+    browserState(tester).debugShowVideoOffer('https://cdn.example.com/b.mp4');
+    await tester.pump();
+
+    await tester.tap(find.byTooltip('Found videos'));
+    await tester.pumpAndSettle();
+
+    // One download button per row, the card's own one behind the
+    // sheet not counted.
+    final buttons = find.descendant(
+      of: find.byType(ListTile),
+      matching: find.byTooltip('Download'),
+    );
+    expect(buttons, findsNWidgets(2));
+
+    await tester.tap(buttons.first);
+    await tester.pumpAndSettle();
+
+    // The sheet closes and the row's video — the newest, on top —
+    // goes to the downloader.
+    expect(find.text('Found videos'), findsNothing);
+    expect(DownloadManager.instance.entries, hasLength(1));
+    expect(DownloadManager.instance.entries.single.fileName, 'b.mp4');
+  });
+
+  testWidgets('the downloads tab lists what is waiting and clears it',
+      (WidgetTester tester) async {
+    await openBrowser(tester);
+    browserState(tester).debugShowVideoOffer(
+      'https://cdn.example.com/movies/the-thing.mp4',
+    );
+    await tester.pump();
+    await tester.tap(find.byTooltip('Download'));
+    await tester.pumpAndSettle();
+
+    await openTab(tester, 'Downloads');
+    await tester.pump();
+
+    expect(find.text('the-thing.mp4'), findsOneWidget);
+    expect(find.text('Waiting…'), findsOneWidget);
+    expect(find.byTooltip('Pause'), findsOneWidget);
+    expect(find.byTooltip('Delete'), findsOneWidget);
+
+    // Deleting takes it off the list and the tab is empty again.
+    await tester.tap(find.byTooltip('Delete'));
+    await tester.pump();
+    expect(find.text('the-thing.mp4'), findsNothing);
+    expect(find.text('No downloads yet'), findsOneWidget);
   });
 
   // ------------------------------------------------------ shared into app

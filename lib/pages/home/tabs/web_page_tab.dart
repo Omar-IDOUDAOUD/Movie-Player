@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
 import 'package:movie_player/ad_filter.dart';
+import 'package:movie_player/download_manager.dart';
 import 'package:movie_player/link_parser.dart';
 import 'package:movie_player/pages/player/player_page.dart';
 import 'package:movie_player/video_requests.dart';
@@ -439,7 +440,7 @@ try {
   /// replaces the card that is up. An ad's video is never the page's
   /// video, so it is skipped while ad blocking is on.
   void _handleResource(_BrowserTab tab, LoadedResource resource) {
-    log("RESOURCE : ${resource.toMap()}");
+    // log("RESOURCE : ${resource.toMap()}");
     if (!mounted || !_tabs.contains(tab)) return;
 
     final url = resource.url?.toString();
@@ -499,6 +500,23 @@ try {
     setState(() => tab.offerUrl = null);
   }
 
+  /// Hands [url] to the downloader, which fetches it in pieces and
+  /// keeps every byte it gets, so a pause or a dropped connection
+  /// resumes where it stopped. The Downloads tab shows the rest.
+  Future<void> _downloadVideo(String url) async {
+    final title = _activeTab.title;
+    await DownloadManager.instance.start(
+      url,
+      pageTitle: title.isNotEmpty ? title : null,
+    );
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(content: Text('Downloading — see the Downloads tab')),
+      );
+  }
+
   /// Plays a video picked from the list; its card, if that is what
   /// is up, has been used.
   Future<void> _playFromSheet(String url) async {
@@ -548,14 +566,28 @@ try {
                   itemBuilder: (context, index) => ListTile(
                     leading: const Icon(Icons.play_circle_outline_rounded),
                     title: Text(
-                      describeVideoUrl(videos.elementAt(videos.length - index-1)),
-                      maxLines:2 ,
+                      describeVideoUrl(
+                              videos.elementAt(videos.length - index - 1))
+                          .replaceAllMapped(
+                        RegExp(r'([/-])'),
+                        (match) => '${match[0]}\u2060',
+                      ),
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
+                    ),
+                    trailing: IconButton(
+                      icon: const Icon(Icons.download_rounded),
+                      tooltip: 'Download',
+                      onPressed: () {
+                        final url = videos.elementAt(videos.length - index - 1);
+                        Navigator.pop(sheetContext);
+                        _downloadVideo(url);
+                      },
                     ),
                     onTap: () async {
                       Navigator.pop(sheetContext);
                       await _playFromSheet(
-                          videos.elementAt(videos.length - index-1));
+                          videos.elementAt(videos.length - index - 1));
                     },
                   ),
                 ),
@@ -1032,6 +1064,7 @@ try {
               url: active.offerUrl!,
               onPlay: _playOfferedVideo,
               onDismiss: _dismissOffer,
+              onDownload: () => _downloadVideo(active.offerUrl!),
             ),
           ),
       ],
@@ -1061,15 +1094,16 @@ class _NoWebViewNotice extends StatelessWidget {
 
 /// The offer card at the bottom of the page: the address on one line
 /// — host and last path node, meeting in the middle with '...' — a
-/// dismiss button, and the play button on the far right that hands
-/// it to the app's own player. Tapping anywhere else on the card
-/// plays it too.
+/// dismiss button, a download button, and the play button on the far
+/// right that hands it to the app's own player. Tapping anywhere else
+/// on the card plays it too.
 class _VideoOfferToast extends StatelessWidget {
   const _VideoOfferToast({
     super.key,
     required this.url,
     required this.onPlay,
     required this.onDismiss,
+    required this.onDownload,
   });
 
   /// The video address the page asked to load.
@@ -1079,6 +1113,10 @@ class _VideoOfferToast extends StatelessWidget {
 
   /// Hides the card without dropping the video from the tab's list.
   final VoidCallback onDismiss;
+
+  /// Saves the video through the downloader, where the Downloads tab
+  /// picks it up.
+  final VoidCallback onDownload;
 
   @override
   Widget build(BuildContext context) {
@@ -1114,11 +1152,14 @@ class _VideoOfferToast extends StatelessWidget {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      describeVideoUrl(url),
-                      maxLines: 1,
+                      describeVideoUrl(url).replaceAllMapped(
+                        RegExp(r'([/-])'),
+                        (match) => '${match[0]}\u2060',
+                      ),
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(fontSize: 12, color: scheme.outline),
-                    ),
+                    )
                   ],
                 ),
               ),
@@ -1126,6 +1167,12 @@ class _VideoOfferToast extends StatelessWidget {
                 onPressed: onDismiss,
                 icon: const Icon(Icons.close_rounded, size: 20),
                 tooltip: 'Dismiss',
+                visualDensity: VisualDensity.compact,
+              ),
+              IconButton(
+                onPressed: onDownload,
+                icon: const Icon(Icons.download_rounded, size: 24),
+                tooltip: 'Download',
                 visualDensity: VisualDensity.compact,
               ),
               IconButton(

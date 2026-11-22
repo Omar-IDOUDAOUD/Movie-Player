@@ -84,7 +84,7 @@ List<Uri> extractVideoUrls(String html, Uri base) {
   // Absolute urls that contain a media extension.
   for (final match in _absoluteUrl.allMatches(text)) {
     final url = _trimUrl(match.group(0)!);
-    if (_looksLikeVideo(url)) _add(result, url, pageBase);
+    if (isVideoUrl(url)) _add(result, url, pageBase);
   }
 
   // The src of <video> and <source> tags, also relative ones.
@@ -180,20 +180,13 @@ final _packer = RegExp(
 );
 
 /// Whether [url] points at something a video player can open.
-bool isVideoUrl(String url) => _looksLikeVideo(url);
+bool isVideoUrl(String url) {
+  final uri = Uri.tryParse(url);
+  if (uri == null) return false;
 
-bool _looksLikeVideo(String url) {
-  final lower = url.toLowerCase();
-  for (final extension in _mediaExtensions) {
-    final at = lower.indexOf(extension);
-    if (at == -1) continue;
-    final after = at + extension.length;
-    // `file.mp4` counts, `file.movie` doesn't.
-    if (after == lower.length) return true;
-    final next = lower[after];
-    if (next == '?' || next == '#' || next == '&') return true;
-  }
-  return false;
+  final path = uri.path.toLowerCase();
+
+  return _mediaExtensions.any(path.endsWith);
 }
 
 bool _isUnplayable(Uri uri) {

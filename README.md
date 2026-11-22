@@ -14,3 +14,30 @@ A few resources to get you started if this is your first Flutter project:
 For help getting started with Flutter development, view the
 [online documentation](https://docs.flutter.dev/), which offers tutorials,
 samples, guidance on mobile development, and a full API reference.
+
+
+notes : 
++++ Download
++ if possible, add quality set for download "m3u8", so once the user click on download, the app suggest the available qualities and he can select a quality to download
++ show all downloading details and parallel threads in downloading item
++ stop downloading after getting errors 3 times of system data writing errors (system errors like no disk space error)
+
++++ Browser
++ add three dotes menu near add tab button, the menu contain add items : blocker toggle, history, share
++ when trigger system back button , it should do back to previous link in browser
+
++++ Watch History
++ the watch history should save the video title (either its filename (like vacation.mp4) or its metadata title stored inside the file's properties) video source url, watch length, total length, last watched at, webpage url, webpage title, player page settings... the unique value is the video source url,
+
++++ Player 
++ automatically save the video watch progress every two minutes and when page dispose
++ when open the player it should check the watch history if it already has the video resource url that being played, if yes get the last watch progress
+
+
+
+
+
+
++ the vedio title used in history page, it should be the video name/title if not found or the webpage played from title
+
++ subtitle

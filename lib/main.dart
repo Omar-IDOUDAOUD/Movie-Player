@@ -1,8 +1,12 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:movie_player/download_manager.dart';
 import 'package:movie_player/pages/home/home_page.dart';
 import 'package:movie_player/pages/player/player_page.dart';
 import 'package:movie_player/link_parser.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -32,6 +36,29 @@ class _MoviePlayerState extends State<MoviePlayer> {
     super.initState();
     _loadThemeMode();
     _receiveSharedLinks();
+    _prepareDownloads();
+  }
+
+  /// Points the downloader at a folder it may write to and loads
+  /// whatever was left there last run. The app-specific Downloads
+  /// folder needs no permission; without one (tests, a platform
+  /// without path_provider) downloads simply cannot start.
+  Future<void> _prepareDownloads() async {
+    Directory? dir;
+    try {
+      dir = await getDownloadsDirectory();
+    } catch (_) {
+      // No path provider here (tests, desktop): try the next one.
+    }
+    if (dir == null) {
+      try {
+        dir = await getApplicationDocumentsDirectory();
+      } catch (_) {
+        // Nowhere to put files — downloads will say so themselves.
+      }
+    }
+    if (dir == null) return;
+    DownloadManager.install(DownloadManager(directory: dir));
   }
 
   Future<void> _loadThemeMode() async {

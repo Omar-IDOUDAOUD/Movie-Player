@@ -1,12 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:movie_player/pages/home/tabs/downloads_tab.dart';
 import 'package:movie_player/pages/home/tabs/folder_tab.dart';
 import 'package:movie_player/pages/home/tabs/history_tab.dart';
 import 'package:movie_player/pages/home/tabs/network_tab.dart';
 import 'package:movie_player/pages/home/tabs/web_page_tab.dart';
 
-/// The landing page: a bottom navigation bar over the four tab views —
-/// pick a folder, play a network video, browse the web and the watch
-/// history.
+/// The landing page: a bottom navigation bar over the five tab views —
+/// pick a folder, play a network video, browse the web, manage
+/// downloads and the watch history.
 ///
 /// The "MPlayer" app bar belongs to the first tab only; the other tabs
 /// take the full height (the web page tab turns it into a floating
@@ -60,6 +61,7 @@ class _HomePageState extends State<HomePage> {
             FolderTab(),
             NetworkTab(),
             WebPageTab(),
+            DownloadsTab(),
             HistoryTab(),
           ],
         ),
@@ -85,6 +87,11 @@ class _HomePageState extends State<HomePage> {
           NavigationDestination(
             icon: Icon(Icons.language),
             label: 'Web page',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.download_outlined),
+            selectedIcon: Icon(Icons.download),
+            label: 'Downloads',
           ),
           NavigationDestination(
             icon: Icon(Icons.history),
