@@ -7,8 +7,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 const _savedFoldersKey = 'picked_folders';
 
 const _videoExtensions = {
-  'mp4', 'mkv', 'avi', 'mov',
-  'webm', '3gp', 'm4v', 'ts',
+  'mp4',
+  'mkv',
+  'avi',
+  'mov',
+  'webm',
+  '3gp',
+  'm4v',
+  'ts',
 };
 
 /// The video files of a folder picked with `dir_picker`.

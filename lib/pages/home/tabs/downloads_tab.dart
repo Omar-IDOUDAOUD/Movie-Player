@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:movie_player/download_manager.dart';
 import 'package:movie_player/pages/player/player_page.dart';
+import 'package:movie_player/video_requests.dart';
 
 /// The "Downloads" tab: every file the downloader is fetching.
 ///
@@ -12,6 +13,12 @@ import 'package:movie_player/pages/player/player_page.dart';
 /// on disk are kept, so resuming continues where it stopped) and
 /// delete, which throws the file away. A finished download plays in
 /// the app's player when its row is tapped.
+///
+/// Tapping a row that is not finished yet opens its details: the
+/// address, where it is being saved, the quality picked out of a
+/// manifest, and one line per parallel thread — the byte range it
+/// is fetching, how much of it is on disk, and whether it is
+/// waiting, going or retrying.
 ///
 /// The list comes straight from [DownloadManager], which persists it
 /// across restarts.
@@ -23,6 +30,10 @@ class DownloadsTab extends StatefulWidget {
 }
 
 class _DownloadsTabState extends State<DownloadsTab> {
+  /// Rows whose details are open. Several can be open at once, so
+  /// two downloads can be watched side by side.
+  final Set<String> _open = {};
+
   /// `1.2 MB`, `830 KB`: short enough for a row's subtitle.
   String _size(int bytes) {
     if (bytes <= 0) return '0 B';
@@ -70,10 +81,15 @@ class _DownloadsTabState extends State<DownloadsTab> {
     }
   }
 
-  /// Tapping a finished download plays it; anything else is not
-  /// finished, so the row does nothing (the buttons do).
-  Future<void> _open(DownloadEntry entry) async {
-    if (entry.status != DownloadStatus.done) return;
+  /// Tapping a finished download plays it; anything else opens its
+  /// details (the buttons do the rest).
+  Future<void> _tap(DownloadEntry entry) async {
+    if (entry.status != DownloadStatus.done) {
+      setState(() {
+        if (!_open.add(entry.id)) _open.remove(entry.id);
+      });
+      return;
+    }
     final file = File(entry.savePath);
     if (!file.existsSync()) return;
     await Navigator.push(
@@ -139,40 +155,209 @@ class _DownloadsTabState extends State<DownloadsTab> {
   Widget _row(BuildContext context, DownloadEntry entry) {
     final running = entry.status == DownloadStatus.running;
     final known = entry.totalBytes > 0;
+    final open = _open.contains(entry.id);
 
-    return ListTile(
-      leading: _leading(entry),
-      title: Text(
-        entry.fileName,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-      ),
-      subtitle: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            _statusLine(entry),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: Theme.of(context).textTheme.bodySmall,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        ListTile(
+          leading: _leading(entry),
+          title: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  entry.fileName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              if (open)
+                const Icon(Icons.expand_less_rounded, size: 20)
+              else if (entry.status != DownloadStatus.done)
+                const Icon(Icons.expand_more_rounded, size: 20),
+            ],
           ),
-          if (running || entry.status == DownloadStatus.paused) ...[
-            const SizedBox(height: 4),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(2),
-              child: LinearProgressIndicator(
-                value: known
-                    ? (entry.doneBytes / entry.totalBytes).clamp(0.0, 1.0)
-                    : null,
-                minHeight: 3,
+          subtitle: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                _statusLine(entry),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              if (running || entry.status == DownloadStatus.paused) ...[
+                const SizedBox(height: 4),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(2),
+                  child: LinearProgressIndicator(
+                    value: known
+                        ? (entry.doneBytes / entry.totalBytes).clamp(0.0, 1.0)
+                        : null,
+                    minHeight: 3,
+                  ),
+                ),
+              ],
+            ],
+          ),
+          trailing: _trailing(entry),
+          onTap: () => _tap(entry),
+        ),
+        if (open) _details(context, entry),
+      ],
+    );
+  }
+
+  // ------------------------------------------------------------ details
+
+  Widget _details(BuildContext context, DownloadEntry entry) {
+    final theme = Theme.of(context);
+    final label =
+        theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.outline);
+    final value = theme.textTheme.bodySmall;
+
+    Widget line(String name, String text) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 2),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(
+              width: 88,
+              child: Text(name, style: label),
+            ),
+            Expanded(
+              child: Text(text, style: value),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final speed = _speed(entry.speed);
+    final threads = entry.pieces.length;
+    final going = entry.pieces.where((p) => p.active).length;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Divider(height: 1),
+          const SizedBox(height: 8),
+          line('Status', _statusLine(entry)),
+          if (entry.quality != null) line('Quality', entry.quality!),
+          line(
+            'Size',
+            entry.totalBytes > 0
+                ? '${_size(entry.doneBytes)} of ${_size(entry.totalBytes)}'
+                : '${_size(entry.doneBytes)} (total unknown)',
+          ),
+          if (speed.isNotEmpty) line('Speed', speed),
+          if (threads > 0)
+            line(
+              'Threads',
+              '$threads piece${threads == 1 ? '' : 's'}'
+                  '${going > 0 ? ', $going going' : ''}',
+            ),
+          line('Saved to', entry.savePath),
+          if (entry.pageTitle != null) line('From', entry.pageTitle!),
+          line('Address', displayVideoUrl(entry.url)),
+          if (threads > 0) ...[
+            const SizedBox(height: 8),
+            Text(
+              'Pieces',
+              style: theme.textTheme.labelMedium?.copyWith(
+                color: theme.colorScheme.outline,
               ),
             ),
+            const SizedBox(height: 4),
+            for (final piece in entry.pieces) _piece(context, piece),
           ],
         ],
       ),
-      trailing: _trailing(entry),
-      onTap: () => _open(entry),
+    );
+  }
+
+  /// One line of the thread breakdown: what the piece is fetching,
+  /// how much of it is on disk, and where it got to.
+  Widget _piece(BuildContext context, PieceState piece) {
+    final theme = Theme.of(context);
+    final wanted = piece.wanted;
+    final fraction = wanted != null && wanted > 0
+        ? (piece.have / wanted).clamp(0.0, 1.0)
+        : (piece.done ? 1.0 : null);
+
+    final String state;
+    final IconData icon;
+    if (piece.done) {
+      state = 'Done';
+      icon = Icons.check_rounded;
+    } else if (piece.active) {
+      state = piece.attempt > 0 ? 'Retry ${piece.attempt}' : 'Going';
+      icon = Icons.swap_horiz_rounded;
+    } else {
+      state = 'Waiting';
+      icon = Icons.schedule_rounded;
+    }
+
+    // A ranged piece says which bytes it owns; a stream segment is
+    // only ever a whole piece of the stream.
+    final where = piece.range ??
+        (wanted != null ? 'whole file' : 'segment ${piece.index + 1}');
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Row(
+        children: [
+          Icon(icon, size: 14, color: theme.colorScheme.outline),
+          const SizedBox(width: 8),
+          SizedBox(
+            width: 44,
+            child: Text(
+              '#${piece.index + 1}',
+              style: theme.textTheme.bodySmall,
+            ),
+          ),
+          Expanded(
+            child: Text(
+              where,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodySmall
+                  ?.copyWith(color: theme.colorScheme.outline),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            wanted != null
+                ? '${_size(piece.have)} / ${_size(wanted)}'
+                : _size(piece.have),
+            style: theme.textTheme.bodySmall,
+          ),
+          const SizedBox(width: 8),
+          SizedBox(
+            width: 52,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(2),
+              child: LinearProgressIndicator(
+                value: fraction,
+                minHeight: 3,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          SizedBox(
+            width: 56,
+            child: Text(
+              state,
+              style: theme.textTheme.bodySmall
+                  ?.copyWith(color: theme.colorScheme.outline),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -182,7 +367,8 @@ class _DownloadsTabState extends State<DownloadsTab> {
       stream: DownloadManager.instance.updates,
       initialData: DownloadManager.instance.entries,
       builder: (context, snapshot) {
-        log(snapshot.data?.firstOrNull?.status.toString() ?? "", name: "DownloadsTab");
+        log(snapshot.data?.firstOrNull?.status.toString() ?? "",
+            name: "DownloadsTab");
         final entries = snapshot.data ?? const <DownloadEntry>[];
         if (entries.isEmpty) {
           return const Center(

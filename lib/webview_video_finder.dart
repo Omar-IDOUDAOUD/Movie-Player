@@ -8,7 +8,6 @@ import 'package:movie_player/html_video_scraper.dart';
 
 import 'web_page_scan.dart';
 
-
 /// Video extraction with an invisible WebView.
 ///
 /// Where [findVideosOnPage] only downloads html and follows iframes, this
@@ -30,7 +29,9 @@ Future<PageVideoScanResult> findVideosWithWebView(
 }) async {
   // A headless WebView only exists on mobile; elsewhere there is nothing
   // to intercept.
-  if (!Platform.isAndroid && !Platform.isIOS) return const PageVideoScanResult(title: '', videos: []);
+  if (!Platform.isAndroid && !Platform.isIOS) {
+    return const PageVideoScanResult(title: '', videos: []);
+  }
 
   final found = <String, Uri>{};
   var pageTitle = '';
@@ -106,6 +107,5 @@ Future<PageVideoScanResult> findVideosWithWebView(
   return PageVideoScanResult(title: pageTitle, videos: found.values.toList());
 }
 
-const _userAgent =
-    'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 '
+const _userAgent = 'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 '
     '(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36';

@@ -17,10 +17,12 @@ samples, guidance on mobile development, and a full API reference.
 
 
 notes : 
-+++ Download
-+ if possible, add quality set for download "m3u8", so once the user click on download, the app suggest the available qualities and he can select a quality to download
-+ show all downloading details and parallel threads in downloading item
-+ stop downloading after getting errors 3 times of system data writing errors (system errors like no disk space error)
++++ Downloads
+<!-- + if possible, add quality set for download "m3u8", so once the user click on download, the app suggest the available qualities and he can select a quality to download
++ show all downloading details and parallel threads in downloads tab  -->
++ add section "New Download" in downloads tab the user past the url in a field and start download it. also the field is automatically filled with the system clipboard content
++ the possibility to play only the downloaded vedio part
+
 
 +++ Browser
 + add three dotes menu near add tab button, the menu contain add items : blocker toggle, history, share

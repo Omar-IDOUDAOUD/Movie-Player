@@ -3,6 +3,7 @@ import 'package:movie_player/download_manager.dart';
 import 'package:movie_player/pages/player/player_page.dart';
 import 'package:movie_player/pages/home/tabs/tab_body.dart';
 import 'package:movie_player/link_parser.dart';
+import 'package:movie_player/quality_picker.dart';
 
 /// The "Network" tab: play a video url directly.
 class NetworkTab extends StatefulWidget {
@@ -13,9 +14,8 @@ class NetworkTab extends StatefulWidget {
 }
 
 class _NetworkTabState extends State<NetworkTab> {
-  final TextEditingController _urlController = TextEditingController(text: "");
+  final TextEditingController _urlController = TextEditingController(text: "https://vroba-store4-ikj.cdnz.quest/hls2/02/00107/afc36qbhk8yg_,l,n,.urlset/master.m3u8?t=CDv57UXPDWeLn5X4ewZZ-fLm8vP-Hsj6AEHjfWwA5YI&s=1795439800&e=43200&v=207120&i=0.3&sp=0");
   final TextEditingController _titleController = TextEditingController();
-
   bool _inputError = false;
 
   @override
@@ -26,8 +26,42 @@ class _NetworkTabState extends State<NetworkTab> {
   }
 
   Future<void> _download() async {
-    final x = await DownloadManager.instance.start(_urlController.text);
-    if (x.status == DownloadStatus.paused)DownloadManager.instance.resume(x.id);
+    final url = _urlController.text.trim();
+    if (url.isEmpty) return;
+
+    // A stream address asks which quality first; everything else
+    // starts straight away.
+    DownloadInspection inspection;
+    try {
+      inspection = await DownloadManager.instance.inspect(url);
+    } catch (_) {
+      inspection = DownloadInspection(
+        url: url,
+        options: const [],
+        fileName: DownloadManager.nameFor(url),
+      );
+    }
+    if (!mounted) return;
+
+    var target = inspection.url;
+    String? quality;
+    String? nameHint;
+    if (inspection.options.isNotEmpty) {
+      final picked = await pickDownloadQuality(context, inspection);
+      if (picked == null || !mounted) return;
+      target = picked.url;
+      quality = picked.quality;
+      nameHint = qualityFileName(inspection.fileName, picked);
+    }
+
+    final x = await DownloadManager.instance.start(
+      target,
+      quality: quality,
+      nameHint: nameHint,
+    );
+    if (x.status == DownloadStatus.paused) {
+      DownloadManager.instance.resume(x.id);
+    }
   }
 
   void _submit() {
@@ -48,8 +82,7 @@ class _NetworkTabState extends State<NetworkTab> {
       ),
     );
 
-    _titleController.clear();
-    _urlController.clear();
+
   }
 
   @override

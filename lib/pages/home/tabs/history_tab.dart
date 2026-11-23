@@ -67,9 +67,7 @@ class _HistoryTabState extends State<HistoryTab> {
         width: 168,
         height: 120,
         quality: 70,
-        srcFileUri: !isFile &&
-            uri.scheme != 'http' &&
-            uri.scheme != 'https',
+        srcFileUri: !isFile && uri.scheme != 'http' && uri.scheme != 'https',
       );
     } catch (_) {
       // No thumbnail: the tile falls back to an icon.
@@ -129,8 +127,7 @@ class _HistoryTabState extends State<HistoryTab> {
   }
 
   Widget _buildEntry(BuildContext context, WatchHistoryEntry entry) {
-    final subtitle =
-        '${_formatDuration(entry.duration)} • last at '
+    final subtitle = '${_formatDuration(entry.duration)} • last at '
         '${_formatDuration(entry.position)}';
 
     return ListTile(

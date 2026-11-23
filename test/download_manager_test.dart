@@ -229,6 +229,150 @@ void main() {
     });
   });
 
+  group('quality options', () {
+    /// A server with a HLS master playlist, its two variants, and a
+    /// DASH manifest with a video and an audio representation.
+    Future<HttpServer> serveManifests() async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((request) async {
+        final body = switch (request.uri.path) {
+          '/master.m3u8' => '#EXTM3U\n'
+              '#EXT-X-STREAM-INF:BANDWIDTH=400000,RESOLUTION=640x360\n'
+              'low.m3u8\n'
+              '#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1920x1080\n'
+              'hi.m3u8\n',
+          '/hi.m3u8' => '#EXTM3U\n#EXTINF:4,\nseg0.ts\n',
+          '/low.m3u8' => '#EXTM3U\n#EXTINF:4,\nseg0.ts\n',
+          '/seg0.ts' => 'SEGMENTDATA',
+          '/movie.mpd' => '<?xml version="1.0"?>\n'
+              '<MPD mediaPresentationDuration="PT8S" '
+              'minBufferTime="PT1.5S">\n'
+              '<Period>\n'
+              '<AdaptationSet mimeType="video/mp4">\n'
+              '<SegmentList>\n'
+              '<Initialization sourceURL="init.mp4"/>\n'
+              '<SegmentURL media="v720.mp4"/>\n'
+              '</SegmentList>\n'
+              '<Representation id="v720" bandwidth="2500000" '
+              'width="1280" height="720" codecs="avc1.64001f"/>\n'
+              '<Representation id="v480" bandwidth="1000000" '
+              'width="854" height="480" codecs="avc1.4d401e"/>\n'
+              '</AdaptationSet>\n'
+              '<AdaptationSet mimeType="audio/mp4">\n'
+              '<SegmentList>\n'
+              '<Initialization sourceURL="init-a.mp4"/>\n'
+              '<SegmentURL media="a.mp4"/>\n'
+              '</SegmentList>\n'
+              '<Representation id="a64" bandwidth="64000" '
+              'width="0" height="0" codecs="mp4a.40.2"/>\n'
+              '</AdaptationSet>\n'
+              '</Period>\n'
+              '</MPD>\n',
+          '/init.mp4' => 'INIT',
+          '/v720.mp4' => 'VIDEO720',
+          _ => '',
+        };
+        request.response.headers.contentLength = body.length;
+        if (request.method != 'HEAD') request.response.write(body);
+        await request.response.close();
+      });
+      return server;
+    }
+
+    test('a plain file has nothing to choose', () async {
+      final manager = DownloadManager(directory: dir);
+      final inspection = await manager.inspect(
+        'https://cdn.example.com/movies/the-thing.mp4?sig=1',
+      );
+      expect(inspection.options, isEmpty);
+      expect(inspection.fileName, 'the-thing.mp4');
+    });
+
+    test('a master playlist offers every variant, fattest first', () async {
+      final server = await serveManifests();
+      final manager = DownloadManager(directory: dir);
+      DownloadManager.install(manager);
+
+      final inspection =
+          await manager.inspect('http://127.0.0.1:${server.port}/master.m3u8');
+
+      expect(inspection.options, hasLength(2));
+      expect(inspection.options.first.label, '1080p');
+      expect(inspection.options.first.detail, '2000 kbps');
+      expect(
+        inspection.options.first.url,
+        'http://127.0.0.1:${server.port}/hi.m3u8',
+      );
+      expect(inspection.options.last.label, '360p');
+      // The manifest name, not the playlist it points at.
+      expect(inspection.fileName, 'master.ts');
+
+      await server.close(force: true);
+    });
+
+    test('a DASH manifest offers one row per representation', () async {
+      final server = await serveManifests();
+      final manager = DownloadManager(directory: dir);
+      DownloadManager.install(manager);
+
+      final inspection =
+          await manager.inspect('http://127.0.0.1:${server.port}/movie.mpd');
+
+      expect(inspection.fileName, 'movie.mp4');
+      expect(inspection.options.map((o) => o.label), ['720p', '480p', 'Audio']);
+      expect(inspection.options.first.detail, contains('2500 kbps'));
+      // Every row is the manifest itself: the id is what tells
+      // them apart when the download starts.
+      expect(inspection.options.first.url, endsWith('/movie.mpd'));
+      expect(inspection.options.first.quality, 'v720');
+      expect(inspection.options.last.quality, 'a64');
+
+      await server.close(force: true);
+    });
+
+    test('the chosen representation is the one downloaded', () async {
+      final server = await serveManifests();
+      final manager = DownloadManager(directory: dir);
+      DownloadManager.install(manager);
+
+      final inspection =
+          await manager.inspect('http://127.0.0.1:${server.port}/movie.mpd');
+      final picked = inspection.options.first;
+      final entry = await manager.start(
+        picked.url,
+        quality: picked.quality,
+        nameHint: picked.quality == null
+            ? null
+            : '${inspection.fileName.substring(0, inspection.fileName.length - 4)}'
+                ' ${picked.label}.mp4',
+      );
+      await waitFor(entry, DownloadStatus.done);
+
+      expect(entry.fileName, 'movie 720p.mp4');
+      // The init part first, then the segment of that one
+      // representation — the other quality's bytes never fetched.
+      expect(File(entry.savePath).readAsStringSync(), 'INITVIDEO720');
+
+      await server.close(force: true);
+    });
+
+    test('a DASH address without a pick takes the biggest picture', () async {
+      final server = await serveManifests();
+      final manager = DownloadManager(directory: dir);
+      DownloadManager.install(manager);
+
+      final entry = await manager.start(
+        'http://127.0.0.1:${server.port}/movie.mpd',
+      );
+      await waitFor(entry, DownloadStatus.done);
+
+      expect(entry.quality, isNull);
+      expect(File(entry.savePath).readAsStringSync(), 'INITVIDEO720');
+
+      await server.close(force: true);
+    });
+  });
+
   group('the list', () {
     test('a running download survives a restart as a paused one', () async {
       // Nothing is fetched here: the point is the list on disk.

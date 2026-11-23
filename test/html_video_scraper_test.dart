@@ -31,8 +31,7 @@ void main() {
     });
 
     test('resolves urls against the base of the page', () {
-      const html =
-          '<base href="https://other.example.net/player/">'
+      const html = '<base href="https://other.example.net/player/">'
           '<video src="film.m3u8"></video>';
       final videos = extractVideoUrls(html, base);
 
@@ -43,23 +42,20 @@ void main() {
     });
 
     test('keeps one entry per url', () {
-      const html =
-          'https://cdn.example.com/a.mp4 '
+      const html = 'https://cdn.example.com/a.mp4 '
           'https://cdn.example.com/a.mp4 '
           '<source src="https://cdn.example.com/a.mp4">';
       expect(extractVideoUrls(html, base), hasLength(1));
     });
 
     test('rejects urls whose extension is only part of a word', () {
-      const html =
-          'https://cdn.example.com/file.movie '
+      const html = 'https://cdn.example.com/file.movie '
           'https://cdn.example.com/page.html';
       expect(extractVideoUrls(html, base), isEmpty);
     });
 
     test('ignores javascript and other non-http urls', () {
-      const html =
-          '<video src="javascript:alert(1)"></video>'
+      const html = '<video src="javascript:alert(1)"></video>'
           '<source src="ftp://files.example.com/a.mp4">';
       expect(extractVideoUrls(html, base), isEmpty);
     });
@@ -82,8 +78,7 @@ void main() {
     });
 
     test('skips youtube embeds that never expose a direct video', () {
-      const html =
-          '<iframe src="https://www.youtube.com/embed/abc"></iframe>'
+      const html = '<iframe src="https://www.youtube.com/embed/abc"></iframe>'
           '<iframe src="https://youtu.be/embed/abc"></iframe>';
       expect(extractIframeUrls(html, base), isEmpty);
     });

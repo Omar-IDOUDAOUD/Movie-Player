@@ -16,6 +16,7 @@ class DownloadEntry {
     required this.dirPath,
     this.pageTitle,
     this.hls = false,
+    this.quality,
   });
 
   /// Stable across restarts so the list can be rebuilt from disk.
@@ -38,6 +39,16 @@ class DownloadEntry {
   /// by one and stitched together, instead of one byte stream.
   bool hls;
 
+  /// The quality picked out of a DASH manifest (its representation
+  /// id), null for plain files — and for HLS, where the chosen
+  /// variant already has its own address.
+  final String? quality;
+
+  /// Whether the bytes come from a manifest that lists segments —
+  /// an HLS playlist or a DASH manifest — instead of one file.
+  bool get segmented =>
+      hls || Uri.tryParse(url)?.path.toLowerCase().endsWith('.mpd') == true;
+
   /// Total size in bytes, -1 until a response says otherwise.
   int totalBytes = -1;
 
@@ -54,6 +65,17 @@ class DownloadEntry {
 
   /// Where the finished file is.
   String get savePath => '$dirPath${Platform.pathSeparator}$fileName';
+
+  /// What one parallel thread of this download is doing, aligned
+  /// with the piece numbers: [index] of the list is the piece.
+  final List<PieceState> pieces = [];
+
+  /// The state of piece [index], or null when the plan that made
+  /// the pieces is not the current one.
+  PieceState? pieceAt(int index) =>
+      index < pieces.length && pieces[index].index == index
+          ? pieces[index]
+          : null;
 
   // ---- runtime bookkeeping: never shown, never worth re-reading ----
 
@@ -85,11 +107,16 @@ class DownloadEntry {
         'dirPath': dirPath,
         'pageTitle': pageTitle,
         'hls': hls,
+        'quality': quality,
         'totalBytes': totalBytes,
         'doneBytes': doneBytes,
         'status': status.name,
         'error': error,
+        'chunks': chunks,
         'finished': finished.toList(),
+        'pieces': [
+          for (final p in pieces) [p.index, p.wanted, p.have, p.done],
+        ],
       };
 
   factory DownloadEntry.fromMap(Map<String, Object?> map) => DownloadEntry(
@@ -99,9 +126,11 @@ class DownloadEntry {
         dirPath: map['dirPath']! as String,
         pageTitle: map['pageTitle'] as String?,
         hls: map['hls'] as bool? ?? false,
+        quality: map['quality'] as String?,
       )
         ..totalBytes = map['totalBytes'] as int? ?? -1
         ..doneBytes = map['doneBytes'] as int? ?? 0
+        ..chunks = map['chunks'] as int? ?? 1
         ..status = DownloadStatus.values.firstWhere(
           (s) => s.name == map['status'],
           orElse: () => DownloadStatus.paused,
@@ -109,7 +138,91 @@ class DownloadEntry {
         ..error = map['error'] as String?
         ..finished.addAll(
           (map['finished'] as List?)?.cast<int>() ?? const <int>[],
-        );
+        )
+        ..pieces.addAll([
+          for (final raw in (map['pieces'] as List?) ?? const [])
+            PieceState.fromList(raw as List),
+        ]);
+}
+
+/// What one parallel thread of a download is doing — the rows the
+/// details view in the Downloads tab lists.
+class PieceState {
+  PieceState({required this.index, this.wanted});
+
+  factory PieceState.fromList(List raw) => PieceState(
+        index: raw[0] as int,
+        wanted: raw.length > 1 ? raw[1] as int? : null,
+      )
+        ..have = raw.length > 2 ? raw[2] as int? ?? 0 : 0
+        ..done = raw.length > 3 ? raw[3] as bool? ?? false : false;
+
+  /// Number of the piece (0-based) — also the suffix of its part
+  /// file, and the order the finished file is stitched in.
+  final int index;
+
+  /// Bytes the piece must reach, null when only the end of the
+  /// stream says so: a whole-file piece or a stream segment.
+  int? wanted;
+
+  /// Bytes of it that are on disk.
+  int have = 0;
+
+  /// Whether the piece is whole.
+  bool done = false;
+
+  /// Whether a request for it is in the air right now.
+  bool active = false;
+
+  /// The `Range` header last asked for, or null for a plain GET —
+  /// what the details view shows as what the thread is fetching.
+  String? range;
+
+  /// Which try of the piece is in the air, 0 for the first.
+  int attempt = 0;
+}
+
+/// One quality a manifest address offers to download.
+class DownloadOption {
+  const DownloadOption({
+    required this.url,
+    required this.label,
+    this.detail,
+    this.quality,
+  });
+
+  /// Where this quality's bytes come from: its own variant playlist
+  /// for HLS, the manifest itself for DASH (which then needs
+  /// [quality] to know which representation to fetch).
+  final String url;
+
+  /// What the row says — `1080p`, `Audio`, `480p`.
+  final String label;
+
+  /// Bitrate, mime type and codec under the label.
+  final String? detail;
+
+  /// The DASH representation id behind this option.
+  final String? quality;
+}
+
+/// What looking at an address found before downloading it.
+class DownloadInspection {
+  const DownloadInspection({
+    required this.url,
+    required this.options,
+    required this.fileName,
+  });
+
+  /// The address that was looked at.
+  final String url;
+
+  /// Qualities to choose from. Empty means there is nothing to
+  /// pick: a plain file, or a stream that only has one quality.
+  final List<DownloadOption> options;
+
+  /// The name the download gets whatever is picked.
+  final String fileName;
 }
 
 /// A byte range one piece of the file covers, or a whole file from
@@ -138,6 +251,112 @@ class _Probe {
 
   final int total;
   final bool ranges;
+}
+
+/// One `#EXT-X-STREAM-INF` entry of a master playlist.
+class _Variant {
+  const _Variant({
+    required this.uri,
+    required this.bandwidth,
+    this.resolution,
+    this.name,
+  });
+
+  /// The playlist address, as written in the master playlist.
+  final String uri;
+
+  /// Bits per second the server says the variant runs at.
+  final int bandwidth;
+
+  /// `1920x1080` when the manifest says the picture size.
+  final String? resolution;
+
+  /// `NAME="720p"` when the manifest names the variant.
+  final String? name;
+
+  /// The row in the quality sheet: the height when there is one,
+  /// the name next, the bitrate last.
+  String get label {
+    final height = resolution?.split('x').last.trim();
+    if (height != null && height.isNotEmpty && height != '0') {
+      return '${height}p';
+    }
+    if (name != null && name!.isNotEmpty) return name!;
+    if (bandwidth > 0) return '${(bandwidth / 1000).round()} kbps';
+    return 'Auto';
+  }
+
+  /// Bitrate under the label, so the sheet can show why one row
+  /// differs from the next when the heights match.
+  String get detail =>
+      bandwidth > 0 ? '${(bandwidth / 1000).round()} kbps' : (resolution ?? '');
+}
+
+/// One `<Representation>` of a DASH manifest: a single quality of
+/// one adaptation set, with the address and the segmentation it
+/// inherits from around it.
+class _Representation {
+  const _Representation({
+    required this.attrs,
+    required this.body,
+    this.baseUrl,
+    this.template,
+    this.list,
+    this.timeline,
+  });
+
+  /// Every attribute of the tag, merged over its adaptation set's.
+  final Map<String, String> attrs;
+
+  /// What sits inside the `<Representation>` tag.
+  final String body;
+
+  /// The `<BaseURL>` chain hanging off this representation.
+  final Uri? baseUrl;
+
+  /// The `<SegmentTemplate>` that says how the bytes are split,
+  /// this representation's or the set's around it.
+  final Map<String, String>? template;
+
+  /// The `<SegmentList>` that names every segment instead.
+  final String? list;
+
+  /// The `<SegmentTimeline>` that gives every segment its start.
+  final String? timeline;
+
+  String? get id => attrs['id'];
+  int? get bandwidth => int.tryParse(attrs['bandwidth'] ?? '');
+  int? get height => int.tryParse(attrs['height'] ?? '');
+  int? get width => int.tryParse(attrs['width'] ?? '');
+  String? get mimeType => attrs['mimeType'] ?? attrs['contentType'];
+
+  /// Whether this representation is sound rather than picture —
+  /// DASH keeps them in separate adaptation sets.
+  bool get isAudio =>
+      (mimeType?.startsWith('audio') ?? false) ||
+      attrs['contentType'] == 'audio';
+
+  /// The row in the quality sheet.
+  String get label {
+    if (isAudio) return 'Audio';
+    final h = height;
+    if (h != null && h > 0) return '${h}p';
+    final w = width;
+    if (w != null && w > 0) return '${w}p wide';
+    if (id != null && id!.isNotEmpty) return id!;
+    return 'Auto';
+  }
+
+  /// Bitrate and codec under the label.
+  String get detail {
+    final parts = <String>[
+      if (bandwidth != null && bandwidth! > 0)
+        '${(bandwidth! / 1000).round()} kbps',
+      if (attrs['codecs'] != null) attrs['codecs']!,
+      if (mimeType != null) mimeType!,
+    ];
+    return parts.join(' · ');
+  }
 }
 
 /// Thrown inside a piece when the download is being stopped; not a
@@ -192,13 +411,15 @@ class _Gate {
 /// in the download folder, so the tab shows the same thing after a
 /// restart.
 class DownloadManager {
-  DownloadManager({required Directory? directory, this.runner})
-      : _dirPath = directory?.path;
+  DownloadManager({
+    required Directory? directory,
+    this.runner,
+    this.inspector,
+  }) : _dirPath = directory?.path;
 
   /// How a download is actually executed. Tests inject their own so
   /// no test ever opens a socket.
   final Future<void> Function(DownloadEntry entry)? runner;
-
   static DownloadManager? _instance;
 
   /// The manager the app uses. [main] installs the real one; until
@@ -249,16 +470,23 @@ class DownloadManager {
   ///
   /// The same address that is already going comes back instead of
   /// starting a second copy of it.
-  Future<DownloadEntry> start(String url, {String? pageTitle}) async {
+  Future<DownloadEntry> start(
+    String url, {
+    String? pageTitle,
+    String? quality,
+    String? nameHint,
+  }) async {
     final hls = _looksHls(url);
     final known = _entries.cast<DownloadEntry?>().firstWhere(
-          (e) => e!.url == url && e.status != DownloadStatus.done,
+          (e) =>
+              e!.url == url &&
+              e.quality == quality &&
+              e.status != DownloadStatus.done,
           orElse: () => null,
         );
     if (known != null) {
       _log('start: already on the list as ${known.id} '
           '(${known.status.name}) — $url');
-           
       return known;
     }
 
@@ -266,10 +494,11 @@ class DownloadManager {
     final entry = DownloadEntry(
       id: '${DateTime.now().microsecondsSinceEpoch}-${_entries.length}',
       url: url,
-      fileName: _uniqueName(_nameFor(url, hls)),
+      fileName: _uniqueName(nameHint ?? _nameFor(url, hls)),
       dirPath: dirPath,
       pageTitle: pageTitle,
       hls: hls,
+      quality: quality,
     );
     // Pieces under this name belong to a download that is gone: a
     // fresh one starts from scratch, never from their bytes.
@@ -285,10 +514,57 @@ class DownloadManager {
 
     if (entry.status != DownloadStatus.error) {
       _log('start: ${entry.id} queued as "${entry.fileName}" '
-          '(${hls ? 'hls' : 'file'}, from ${pageTitle ?? 'no page'}) — $url');
+          '(${hls ? 'hls' : 'file'}'
+          '${quality == null ? '' : ', $quality'}, '
+          'from ${pageTitle ?? 'no page'}) — $url');
       _execute(entry);
     }
     return entry;
+  }
+
+  /// Looks at [url] to see whether it offers several qualities — an
+  /// HLS master playlist, a DASH manifest — without starting
+  /// anything. A plain file costs no request at all.
+  ///
+  /// Fails when the manifest cannot be read: the caller then
+  /// downloads the address as it is.
+  Future<DownloadInspection> inspect(String url) =>
+      (inspector ?? _inspect)(url);
+
+  /// How a download is actually looked at. Tests inject their own
+  /// so no test ever opens a socket.
+  final Future<DownloadInspection> Function(String url)? inspector;
+
+  Future<DownloadInspection> _inspect(String url) async {
+    final hls = _looksHls(url);
+    final fileName = _nameFor(url, hls);
+    final manifest = !hls && _looksDash(url);
+
+    // Nothing to choose from, and nothing to ask the network: a
+    // plain file, or a stream that cannot be a master playlist.
+    if (!hls && !manifest) {
+      return DownloadInspection(
+        url: url,
+        options: const [],
+        fileName: fileName,
+      );
+    }
+
+    final uri = Uri.parse(url);
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 20);
+    try {
+      final text = await _readText(client, uri);
+      final options = hls ? _hlsOptions(text, uri) : _dashOptions(text, uri);
+      _log('inspect: $url → ${options.length} quality option(s)');
+      return DownloadInspection(
+        url: url,
+        options: options,
+        fileName: fileName,
+      );
+    } finally {
+      client.close(force: true);
+    }
   }
 
   Future<void> _execute(DownloadEntry entry) {
@@ -430,6 +706,22 @@ class DownloadManager {
       _log('plan: ${e.id} in ${plan.length} piece(s), '
           '${e.totalBytes > 0 ? '${e.totalBytes} bytes' : 'size unknown'}');
 
+      // The details view lists one thread per piece: rebuild the
+      // states from the fresh plan, keeping what a resume already
+      // knows about pieces that are still the same.
+      final previous = {
+        for (final p in e.pieces) p.index: p,
+      };
+      e.pieces
+        ..clear()
+        ..addAll([
+          for (var i = 0; i < plan.length; i++)
+            PieceState(index: i, wanted: plan[i].length)
+              ..have = plan[i].file.existsSync() ? plan[i].file.lengthSync() : 0
+              ..done = e.finished.contains(i) && plan[i].file.existsSync()
+              ..range = previous[i]?.range,
+        ]);
+
       // Whatever is already on disk counts from the first byte, so
       // a resumed download shows its real progress at once.
       e.finished
@@ -465,7 +757,20 @@ class DownloadManager {
   /// cannot, or the segment list for HLS.
   Future<List<_Chunk>> _plan(HttpClient c, DownloadEntry e) async {
     if (e.hls) return _planHls(c, e);
-    final uri = Uri.parse(e.url);
+    if (_looksDash(e.url)) return _planDash(c, e);
+    return _planPlain(c, e);
+  }
+
+  /// A plain file: probed for its size, then split into as many
+  /// ranged pieces as the server will take at once. [at] overrides
+  /// the address when the bytes come from somewhere other than the
+  /// entry's own URL (a DASH representation's single file).
+  Future<List<_Chunk>> _planPlain(
+    HttpClient c,
+    DownloadEntry e, {
+    Uri? at,
+  }) async {
+    final uri = at ?? Uri.parse(e.url);
     final probe = await _probe(c, uri);
 
     if (probe.ranges && probe.total >= 2 * _minChunk) {
@@ -591,29 +896,431 @@ class DownloadManager {
 
   /// The address of the fattest variant in a master playlist, or
   /// null when [text] is not one (it has no `#EXT-X-STREAM-INF`).
-  ///
-  /// The line under each `#EXT-X-STREAM-INF` is the playlist it
-  /// points at; the highest `BANDWIDTH` wins.
   String? _bestVariant(String text) {
-    String? best;
-    var bestBandwidth = -1;
+    final variants = _variants(text);
+    if (variants.isEmpty) return null;
+    variants.sort((a, b) => b.bandwidth.compareTo(a.bandwidth));
+    return variants.first.uri;
+  }
+
+  /// Every variant a master playlist points at, as the quality
+  /// options the user picks from.
+  List<DownloadOption> _hlsOptions(String text, Uri manifest) => [
+        for (final variant in _variants(text))
+          DownloadOption(
+            url: manifest.resolve(variant.uri).toString(),
+            label: variant.label,
+            detail: variant.detail,
+          ),
+      ];
+
+  /// All `#EXT-X-STREAM-INF` entries of a master playlist, fattest
+  /// first. Empty when [text] is a media playlist instead.
+  List<_Variant> _variants(String text) {
+    final found = <_Variant>[];
     String? pending;
 
     for (final raw in text.split('\n')) {
       final line = raw.trim();
       if (line.startsWith('#EXT-X-STREAM-INF')) {
-        final match = RegExp(r'BANDWIDTH=(\d+)').firstMatch(line);
-        pending = match?.group(1) ?? '0';
-      } else if (line.isNotEmpty && !line.startsWith('#') && pending != null) {
-        final bandwidth = int.tryParse(pending) ?? 0;
-        if (bandwidth > bestBandwidth) {
-          bestBandwidth = bandwidth;
-          best = line;
-        }
+        final attrs = _attrsOf(line.substring(line.indexOf(':') + 1));
+        pending = jsonEncode(attrs);
+      } else if (line.startsWith('#')) {
+        // Only the URI line directly under the tag belongs to it.
+        pending = null;
+      } else if (line.isNotEmpty && pending != null) {
+        final attrs = jsonDecode(pending) as Map<String, Object?>;
+        found.add(
+          _Variant(
+            uri: line,
+            bandwidth: int.tryParse('${attrs['BANDWIDTH']}') ?? 0,
+            resolution: attrs['RESOLUTION'] as String?,
+            name: attrs['NAME'] as String?,
+          ),
+        );
         pending = null;
       }
     }
+    found.sort((a, b) => b.bandwidth.compareTo(a.bandwidth));
+    return found;
+  }
+
+  // ------------------------------------------------------------- dash
+
+  static bool _looksDash(String url) {
+    final path = Uri.tryParse(url)?.path.toLowerCase() ?? '';
+    return path.endsWith('.mpd');
+  }
+
+  /// The quality options of a DASH manifest: one per representation
+  /// that says where its bytes are. Throws when nothing in it can
+  /// be fetched, so the caller can fall back to taking it as is.
+  List<DownloadOption> _dashOptions(String text, Uri manifest) {
+    final duration = _dashDuration(text);
+    final options = <DownloadOption>[];
+
+    for (final rep in _dashRepresentations(text)) {
+      // Unfetchable representations are left out rather than
+      // offered and then failing.
+      try {
+        _dashMedia(
+          rep,
+          manifest,
+          durationSeconds: duration,
+        );
+      } catch (_) {
+        continue;
+      }
+      options.add(
+        DownloadOption(
+          url: manifest.toString(),
+          label: rep.isAudio ? 'Audio' : rep.label,
+          detail: rep.detail,
+          quality: rep.id,
+        ),
+      );
+    }
+    if (options.isEmpty) {
+      _log('dash: nothing in the manifest can be fetched');
+      throw StateError('This manifest does not say where its video is');
+    }
+    // Biggest picture first, sound last.
+    options.sort((a, b) {
+      final aAudio = a.label == 'Audio';
+      final bAudio = b.label == 'Audio';
+      if (aAudio != bAudio) return aAudio ? 1 : -1;
+      return b.label.compareTo(a.label);
+    });
+    return options;
+  }
+
+  Future<List<_Chunk>> _planDash(HttpClient c, DownloadEntry e) async {
+    final manifest = Uri.parse(e.url);
+    final text = await _readText(c, manifest);
+    final reps = _dashRepresentations(text);
+    if (reps.isEmpty) {
+      _log('dash: the manifest has no representations');
+      throw StateError('This manifest has no video');
+    }
+
+    _Representation? chosen;
+    if (e.quality != null) {
+      for (final rep in reps) {
+        if (rep.id == e.quality) {
+          chosen = rep;
+          break;
+        }
+      }
+      if (chosen == null) {
+        _log('dash: quality "${e.quality}" is gone, taking the best');
+      }
+    }
+    chosen ??= _bestRepresentation(reps);
+
+    final uris = _dashMedia(
+      chosen,
+      manifest,
+      durationSeconds: _dashDuration(text),
+    );
+    _log('dash: ${chosen.id ?? 'representation'} → ${uris.length} part(s)');
+
+    // A single file is fetched the ordinary way, so the server's
+    // ranges can still be used to pull it in parallel.
+    if (uris.length == 1 && chosen.template == null && chosen.list == null) {
+      return _planPlain(c, e, at: uris.first);
+    }
+
+    e.totalBytes = -1;
+    return [
+      for (var i = 0; i < uris.length; i++)
+        _Chunk(uris[i], file: File('${e.savePath}.part$i')),
+    ];
+  }
+
+  /// The representation worth taking when none was picked: the
+  /// biggest picture, falling back to sound.
+  static _Representation _bestRepresentation(List<_Representation> reps) {
+    var best = reps.first;
+    for (final rep in reps) {
+      if (rep.isAudio != best.isAudio) {
+        if (!rep.isAudio) best = rep;
+        continue;
+      }
+      final better = (rep.height ?? 0) > (best.height ?? 0) ||
+          ((rep.height ?? 0) == (best.height ?? 0) &&
+              (rep.bandwidth ?? 0) > (best.bandwidth ?? 0));
+      if (better) best = rep;
+    }
     return best;
+  }
+
+  /// The addresses of [rep]'s bytes in the order they must be
+  /// stitched: the initialization part first, then every segment —
+  /// or the one file it points at.
+  List<Uri> _dashMedia(
+    _Representation rep,
+    Uri manifest, {
+    required double? durationSeconds,
+  }) {
+    final base = rep.baseUrl ?? manifest;
+
+    if (rep.template != null) {
+      final template = rep.template!;
+      final media = template['media'];
+      if (media == null) {
+        throw StateError('This representation has no media address');
+      }
+      final timescale = int.tryParse(template['timescale'] ?? '') ?? 1;
+      final segmentLength = int.tryParse(template['duration'] ?? '');
+      final startNumber = int.tryParse(template['startNumber'] ?? '') ?? 1;
+      final repId = rep.id ?? '';
+      final bandwidth = rep.bandwidth ?? 0;
+
+      List<int>? times;
+      if (rep.timeline != null) {
+        times = _timelineTimes(rep.timeline!, timescale, durationSeconds);
+      } else if (segmentLength != null && durationSeconds != null) {
+        final count =
+            max(1, (durationSeconds * timescale / segmentLength).ceil());
+        times = [for (var i = 0; i < count; i++) i * segmentLength];
+      }
+      if (times == null || times.isEmpty) {
+        throw StateError('This stream does not say how long it is');
+      }
+
+      final segments = <Uri>[];
+      final init = template['initialization'];
+      if (init != null) {
+        segments.add(
+          base.resolve(_fillTemplate(init, repId, bandwidth, startNumber, 0)),
+        );
+      }
+      for (var i = 0; i < times.length; i++) {
+        segments.add(
+          base.resolve(
+            _fillTemplate(media, repId, bandwidth, startNumber + i, times[i]),
+          ),
+        );
+      }
+      return segments;
+    }
+
+    if (rep.list != null) {
+      final list = rep.list!;
+      final segments = <Uri>[];
+      final init = RegExp(r'<Initialization\b([^>]*?)/\s*>').firstMatch(list);
+      if (init != null) {
+        final source = _attrsOf(init.group(1)!)['sourceURL'];
+        if (source != null) segments.add(base.resolve(source));
+      }
+      for (final m in RegExp(r'<SegmentURL\b([^>]*?)/\s*>').allMatches(list)) {
+        final media = _attrsOf(m.group(1)!)['media'];
+        if (media != null) segments.add(base.resolve(media));
+      }
+      if (segments.isEmpty) throw StateError('This stream lists no segments');
+      return segments;
+    }
+
+    if (rep.baseUrl != null) return [rep.baseUrl!];
+    throw StateError('This representation does not say where it is');
+  }
+
+  /// The start time of every segment of a `<SegmentTimeline>`, in
+  /// timescale units.
+  List<int> _timelineTimes(
+    String timeline,
+    int timescale,
+    double? durationSeconds,
+  ) {
+    final times = <int>[];
+    var cursor = 0;
+
+    for (final m in RegExp(r'<S\b([^>]*?)/\s*>').allMatches(timeline)) {
+      final attrs = _attrsOf(m.group(1)!);
+      final length = int.tryParse(attrs['d'] ?? '') ?? 0;
+      if (length <= 0) continue;
+      final start = int.tryParse(attrs['t'] ?? '') ?? cursor;
+      var repeat = int.tryParse(attrs['r'] ?? '0') ?? 0;
+      if (repeat < 0) {
+        // Open ended: runs until the presentation is over.
+        repeat = durationSeconds == null
+            ? 0
+            : max(
+                0, ((durationSeconds * timescale - start) / length).ceil() - 1);
+      }
+      for (var i = 0; i <= repeat; i++) {
+        times.add(start + i * length);
+      }
+      cursor = start + (repeat + 1) * length;
+    }
+    return times;
+  }
+
+  /// Every `<Representation>` of a DASH manifest, with the base
+  /// address and the template or segment list it inherits from the
+  /// adaptation set around it.
+  List<_Representation> _dashRepresentations(String text) {
+    final periodAt = text.indexOf('<Period');
+    final head = periodAt < 0 ? text : text.substring(0, periodAt);
+    final periodTag = RegExp(r'<Period\b([^>]*)>').firstMatch(text);
+    final bodyStart = periodTag?.end ?? 0;
+    final bodyEnd = text.indexOf('</Period>');
+    final periodBody = text.substring(
+      bodyStart,
+      bodyEnd < 0 ? text.length : bodyEnd,
+    );
+    final periodBase = _resolveBase(
+      _resolveBase(null, _leadingBaseUrl(head)),
+      _leadingBaseUrl(_before(periodBody, '<AdaptationSet')),
+    );
+
+    final reps = <_Representation>[];
+    final adaptationSets = RegExp(
+      r'<AdaptationSet\b([^>]*)>(.*?)</AdaptationSet>',
+      dotAll: true,
+    );
+    for (final adaptation in adaptationSets.allMatches(periodBody)) {
+      final adaptationAttrs = _attrsOf(adaptation.group(1)!);
+      final adaptationBody = adaptation.group(2)!;
+      final adaptationBase = _resolveBase(
+        periodBase,
+        _leadingBaseUrl(_before(adaptationBody, '<Representation')),
+      );
+      final inheritedTemplate = _tagAttrs(adaptationBody, 'SegmentTemplate');
+      final inheritedList = _tagBody(adaptationBody, 'SegmentList');
+      final inheritedTimeline = _tagBody(adaptationBody, 'SegmentTimeline');
+
+      final representationRe = RegExp(
+        r'<Representation\b([^>]*?)(?:/>|>(.*?)</Representation>)',
+        dotAll: true,
+      );
+      for (final match in representationRe.allMatches(adaptationBody)) {
+        final body = match.group(2) ?? '';
+        reps.add(
+          _Representation(
+            attrs: {...adaptationAttrs, ..._attrsOf(match.group(1)!)},
+            body: body,
+            baseUrl: _resolveBase(adaptationBase, _leadingBaseUrl(body)),
+            template: _tagAttrs(body, 'SegmentTemplate') ?? inheritedTemplate,
+            list: _tagBody(body, 'SegmentList') ?? inheritedList,
+            timeline: _tagBody(body, 'SegmentTimeline') ?? inheritedTimeline,
+          ),
+        );
+      }
+    }
+    return reps;
+  }
+
+  /// The length of the whole presentation in seconds, from the
+  /// `PT1H2M3S` on the manifest or on its period.
+  double? _dashDuration(String text) {
+    final declared = RegExp(
+      r'(?:mediaPresentationDuration|duration)="([^"]+)"',
+    ).allMatches(text);
+    for (final match in declared) {
+      final seconds = _parseIsoDuration(match.group(1)!);
+      if (seconds != null) return seconds;
+    }
+    return null;
+  }
+
+  static double? _parseIsoDuration(String value) {
+    final match = RegExp(
+      r'^PT(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?$',
+    ).firstMatch(value.trim());
+    if (match == null) return null;
+    final hours = double.tryParse(match.group(1) ?? '') ?? 0;
+    final minutes = double.tryParse(match.group(2) ?? '') ?? 0;
+    final seconds = double.tryParse(match.group(3) ?? '') ?? 0;
+    if (hours == 0 && minutes == 0 && seconds == 0) return null;
+    return hours * 3600 + minutes * 60 + seconds;
+  }
+
+  /// `BANDWIDTH=400000,RESOLUTION=640x360,CODECS="avc1,mp4a"` → the
+  /// map behind it, with the quotes taken off the values.
+  static Map<String, String> _attrsOf(String source) {
+    final attrs = <String, String>{};
+    final pair = RegExp(r'([A-Za-z0-9_:-]+)\s*=\s*("(?:[^"]*)"|[^,]*)');
+    for (final match in pair.allMatches(source)) {
+      var value = match.group(2)!.trim();
+      if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
+        value = value.substring(1, value.length - 1);
+      }
+      attrs[match.group(1)!] = value;
+    }
+    return attrs;
+  }
+
+  /// The attributes of the first `<tag ...>` of [xml], null when
+  /// there is none.
+  static Map<String, String>? _tagAttrs(String xml, String tag) {
+    final match = RegExp('<$tag\\b([^>]*?)/\\s*>').firstMatch(xml);
+    return match == null ? null : _attrsOf(match.group(1)!);
+  }
+
+  /// What sits between `<tag ...>` and `</tag>`, null when there is
+  /// no such tag.
+  static String? _tagBody(String xml, String tag) {
+    final match = RegExp(
+      '<$tag\\b[^>]*>(.*?)</$tag>',
+      dotAll: true,
+    ).firstMatch(xml);
+    return match?.group(1);
+  }
+
+  /// The text of [xml] before its first [tag].
+  static String _before(String xml, String tag) {
+    final at = xml.indexOf(tag);
+    return at < 0 ? xml : xml.substring(0, at);
+  }
+
+  /// The first `<BaseURL>` that belongs to this level of the
+  /// manifest — not one further down inside a representation.
+  static String? _leadingBaseUrl(String xml) {
+    final at = xml.indexOf('<BaseURL');
+    if (at < 0) return null;
+    final match = RegExp(r'<BaseURL>\s*([^<]+?)\s*</BaseURL>').firstMatch(xml);
+    return match?.group(1);
+  }
+
+  /// Chains one `<BaseURL>` onto the address it hangs from: a
+  /// relative one resolves against it, an absolute one replaces it,
+  /// and nothing leaves what was there alone.
+  static Uri? _resolveBase(Uri? parent, String? child) {
+    if (child == null || child.trim().isEmpty) return parent;
+    final uri = Uri.tryParse(child.trim());
+    if (uri == null) return parent;
+    if (parent == null) return uri;
+    return parent.resolveUri(uri);
+  }
+
+  /// Fills a `$RepresentationID$`, `$Bandwidth$`, `$Number$` and
+  /// `$Time$` template, honouring the `%05d` padding some manifests
+  /// write and `$$` as a literal dollar.
+  static String _fillTemplate(
+    String template,
+    String repId,
+    int bandwidth,
+    int number,
+    int time,
+  ) {
+    var out = template.replaceAll(r'$$', '\u0000');
+    out = out.replaceAllMapped(
+      RegExp(r'\$([A-Za-z]+)(?:%0(\d+)d)?\$'),
+      (match) {
+        final width = int.tryParse(match.group(2) ?? '') ?? 0;
+        String pad(int value) =>
+            width > 0 ? value.toString().padLeft(width, '0') : '$value';
+        return switch (match.group(1)) {
+          'RepresentationID' => repId,
+          'Bandwidth' => pad(bandwidth),
+          'Number' => pad(number),
+          'Time' => pad(time),
+          _ => match.group(0)!,
+        };
+      },
+    );
+    return out.replaceAll('\u0000', r'$');
   }
 
   Future<String> _readText(HttpClient c, Uri uri) async {
@@ -634,10 +1341,15 @@ class DownloadManager {
     _Chunk chunk,
   ) async {
     if (e.abort) throw const _Aborted();
+    final state = e.pieceAt(index);
     // A piece the list says is done is only skipped while its file
     // is really there — a missing part is fetched again.
     if (e.finished.contains(index) && chunk.file.existsSync()) {
       _log('piece $index: already on disk, skipped');
+      state
+        ?..done = true
+        ..active = false
+        ..have = chunk.file.lengthSync();
       return;
     }
 
@@ -649,11 +1361,17 @@ class DownloadManager {
       while (true) {
         if (e.abort) throw const _Aborted();
         try {
-          await _streamPiece(c, e, chunk);
+          state?.active = true;
+          await _streamPiece(c, e, chunk, index);
           e.finished.add(index);
+          state
+            ?..done = true
+            ..active = false
+            ..have = chunk.file.lengthSync();
           _log('piece $index: complete (${chunk.file.lengthSync()} bytes)');
           return;
         } catch (err) {
+          state?.active = false;
           if (e.abort) throw const _Aborted();
           if (++attempt >= 4) {
             _log('piece $index: gave up after $attempt attempts — $err');
@@ -661,6 +1379,7 @@ class DownloadManager {
           }
           // A dropped connection is the normal case for a long
           // file: wait a moment, then ask for what is missing.
+          state?.attempt = attempt;
           _log('piece $index: attempt $attempt failed ($err), '
               'retrying in ${attempt}s');
           await Future<void>.delayed(Duration(seconds: attempt));
@@ -671,9 +1390,19 @@ class DownloadManager {
     }
   }
 
-  Future<void> _streamPiece(HttpClient c, DownloadEntry e, _Chunk chunk) async {
+  Future<void> _streamPiece(
+    HttpClient c,
+    DownloadEntry e,
+    _Chunk chunk,
+    int index,
+  ) async {
     var have = chunk.file.existsSync() ? chunk.file.lengthSync() : 0;
     final wanted = chunk.length;
+    final state = e.pieceAt(index);
+    state
+      ?..have = have
+      ..wanted = wanted
+      ..attempt = 0;
     if (wanted != null && have >= wanted) return;
 
     final req = await c.getUrl(chunk.url);
@@ -684,6 +1413,7 @@ class DownloadManager {
       range = to == null ? 'bytes=$from-' : 'bytes=$from-$to';
       req.headers.set(HttpHeaders.rangeHeader, range);
     }
+    state?.range = range;
     final resp = await req.close();
     _log('get ${chunk.url} ${range ?? '(no range)'} → ${resp.statusCode}');
 
@@ -702,6 +1432,7 @@ class DownloadManager {
         chunk.file.writeAsBytesSync(const [], flush: true);
         e.doneBytes -= have;
         have = 0;
+        state?.have = 0;
       }
       if (chunk.start != null) {
         // Every piece would get the same bytes then, which cannot
@@ -733,6 +1464,7 @@ class DownloadManager {
         sink.writeFromSync(data);
         written += data.length;
         e.doneBytes += data.length;
+        state?.have = have + written;
       }
       await sink.flush();
       _log('piece: wrote $written bytes from ${chunk.url}');
@@ -913,6 +1645,9 @@ class DownloadManager {
     if (hls && name.toLowerCase().endsWith('.m3u8')) {
       // The playlist is not what gets saved: its segments are.
       name = '${name.substring(0, name.length - 5)}.ts';
+    } else if (name.toLowerCase().endsWith('.mpd')) {
+      // Nor is the manifest: the chosen representation is.
+      name = '${name.substring(0, name.length - 4)}.mp4';
     } else if (!name.contains('.')) {
       name = '$name.${hls ? 'ts' : 'mp4'}';
     }

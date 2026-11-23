@@ -17,6 +17,7 @@ import 'package:movie_player/pages/folder_videos/folder_videos_page.dart';
 import 'package:movie_player/pages/home/tabs/web_page_tab.dart';
 import 'package:movie_player/link_parser.dart';
 import 'package:movie_player/watch_history.dart';
+import 'package:movie_player/video_requests.dart';
 
 void main() {
   /// A single playable entry of a picked folder.
@@ -481,7 +482,9 @@ void main() {
     // query — with dismiss and play buttons to its right.
     expect(find.byKey(const ValueKey('video-offer-toast')), findsOneWidget);
     expect(find.text('Play This Video?'), findsOneWidget);
-    expect(find.text('https://cdn.example.com/movies/the-thing.mp4'),
+    expect(
+        find.text(
+            displayVideoUrl('https://cdn.example.com/movies/the-thing.mp4')),
         findsOneWidget);
     expect(find.byTooltip('Dismiss'), findsOneWidget);
     expect(find.byIcon(Icons.play_circle_fill_rounded), findsOneWidget);
@@ -524,7 +527,8 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('browser-tab-0')));
     await tester.pump();
     expect(find.byKey(const ValueKey('video-offer-toast')), findsOneWidget);
-    expect(find.text('https://cdn.example.com/a.mp4'), findsOneWidget);
+    expect(find.text(displayVideoUrl('https://cdn.example.com/a.mp4')),
+        findsOneWidget);
   });
 
   testWidgets('dismissing hides the card but keeps the video listed',
@@ -550,11 +554,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Found videos'), findsOneWidget);
     expect(
-      find.text('https://cdn.example.com/movies/the-thing.mp4'),
+      find.text(
+          displayVideoUrl('https://cdn.example.com/movies/the-thing.mp4')),
       findsOneWidget,
     );
 
-    await tester.tap(find.text('https://cdn.example.com/movies/the-thing.mp4'));
+    await tester.tap(find
+        .text(displayVideoUrl('https://cdn.example.com/movies/the-thing.mp4')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.byType(PlayerPage), findsOneWidget);
@@ -571,14 +577,17 @@ void main() {
 
     // The card always shows the last found video, the first is only
     // on the list behind the badge.
-    expect(find.text('https://cdn.example.com/a.mp4'), findsNothing);
-    expect(find.text('https://cdn.example.com/b.mp4'), findsOneWidget);
+    expect(find.text(displayVideoUrl('https://cdn.example.com/a.mp4')),
+        findsNothing);
+    expect(find.text(displayVideoUrl('https://cdn.example.com/b.mp4')),
+        findsOneWidget);
     expect(find.text('2'), findsOneWidget);
 
     await tester.tap(find.byTooltip('Found videos'));
     await tester.pumpAndSettle();
     expect(find.text('Found videos'), findsOneWidget);
-    expect(find.text('https://cdn.example.com/a.mp4'), findsOneWidget);
+    expect(find.text(displayVideoUrl('https://cdn.example.com/a.mp4')),
+        findsOneWidget);
     // Both are listed, the offered one among them.
     expect(find.byType(ListTile), findsNWidgets(2));
   });
@@ -633,6 +642,162 @@ void main() {
     expect(find.text('Found videos'), findsNothing);
     expect(DownloadManager.instance.entries, hasLength(1));
     expect(DownloadManager.instance.entries.single.fileName, 'b.mp4');
+  });
+
+  testWidgets('a stream download asks which quality first',
+      (WidgetTester tester) async {
+    // The sheet comes from a manifest the test's own server is not
+    // going to read: the manager is handed the answers.
+    DownloadManager.install(
+      DownloadManager(
+        directory: downloadDirs.last,
+        runner: (entry) async {},
+        inspector: (url) async => DownloadInspection(
+          url: url,
+          fileName: 'master.ts',
+          options: const [
+            DownloadOption(
+              url: 'https://cdn.example.com/hi.m3u8',
+              label: '1080p',
+              detail: '2000 kbps',
+            ),
+            DownloadOption(
+              url: 'https://cdn.example.com/lo.m3u8',
+              label: '360p',
+              detail: '400 kbps',
+            ),
+          ],
+        ),
+      ),
+    );
+    await openBrowser(tester);
+    browserState(tester)
+        .debugShowVideoOffer('https://cdn.example.com/master.m3u8');
+    await tester.pump();
+
+    await tester.tap(find.byTooltip('Download'));
+    await tester.pumpAndSettle();
+
+    // Nothing is queued until a quality is picked.
+    expect(find.text('Choose quality'), findsOneWidget);
+    expect(find.text('1080p'), findsOneWidget);
+    expect(find.text('2000 kbps'), findsOneWidget);
+    expect(DownloadManager.instance.entries, isEmpty);
+
+    await tester.tap(find.text('1080p'));
+    await tester.pumpAndSettle();
+
+    // The picked variant's address is what is fetched, under a name
+    // that says which quality it is.
+    expect(find.text('Choose quality'), findsNothing);
+    final entry = DownloadManager.instance.entries.single;
+    expect(entry.url, 'https://cdn.example.com/hi.m3u8');
+    expect(entry.fileName, 'master 1080p.ts');
+  });
+
+  testWidgets('backing out of the quality sheet downloads nothing',
+      (WidgetTester tester) async {
+    DownloadManager.install(
+      DownloadManager(
+        directory: downloadDirs.last,
+        runner: (entry) async {},
+        inspector: (url) async => DownloadInspection(
+          url: url,
+          fileName: 'movie.mp4',
+          options: const [
+            DownloadOption(url: 'https://cdn.example.com/a.mp4', label: '720p'),
+          ],
+        ),
+      ),
+    );
+    await openBrowser(tester);
+    browserState(tester)
+        .debugShowVideoOffer('https://cdn.example.com/movie.mpd');
+    await tester.pump();
+
+    await tester.tap(find.byTooltip('Download'));
+    await tester.pumpAndSettle();
+    expect(find.text('Choose quality'), findsOneWidget);
+
+    // The back gesture / scrim closes the sheet without a pick.
+    final navigator =
+        tester.state<NavigatorState>(find.byType(Navigator).first);
+    navigator.pop();
+    await tester.pumpAndSettle();
+
+    expect(find.text('Choose quality'), findsNothing);
+    expect(DownloadManager.instance.entries, isEmpty);
+  });
+
+  testWidgets('a row opens its details, threads and address included',
+      (WidgetTester tester) async {
+    DownloadManager.install(
+      DownloadManager(
+        directory: downloadDirs.last,
+        runner: (entry) async {
+          // What a plan looks like when it has just been cut: two
+          // ranged pieces, one of them already on disk.
+          entry
+            ..chunks = 2
+            ..totalBytes = 2 * 1024 * 1024
+            ..doneBytes = 600 * 1024;
+          entry.pieces
+            ..add(
+              PieceState(index: 0, wanted: 1024 * 1024)
+                ..have = 1024 * 1024
+                ..done = true
+                ..range = 'bytes=0-1048575',
+            )
+            ..add(
+              PieceState(index: 1, wanted: 1024 * 1024)
+                ..have = 600 * 1024
+                ..active = true
+                ..range = 'bytes=1048576-2097151',
+            );
+        },
+      ),
+    );
+    final manager = DownloadManager.instance;
+    await manager.start(
+      'https://cdn.example.com/movies/the-thing.mp4',
+      pageTitle: 'Some Show',
+    );
+    await tester.pumpWidget(const MoviePlayer());
+    await openTab(tester, 'Downloads');
+    await tester.pump();
+
+    // Collapsed: the row is only its name, status line and buttons.
+    expect(find.text('Status'), findsNothing);
+
+    await tester.tap(find.text('the-thing.mp4'));
+    await tester.pump();
+
+    expect(find.text('Status'), findsOneWidget);
+    expect(find.text('Threads'), findsOneWidget);
+    expect(find.text('2 pieces, 1 going'), findsOneWidget);
+    expect(find.text('Saved to'), findsOneWidget);
+    expect(find.text('From'), findsOneWidget);
+    expect(find.text('Some Show'), findsOneWidget);
+    expect(
+      find.text(
+        displayVideoUrl('https://cdn.example.com/movies/the-thing.mp4'),
+      ),
+      findsOneWidget,
+    );
+
+    // One line per thread: what it is fetching, how much of it it
+    // has, and whether it is done, going or waiting.
+    expect(find.text('#1'), findsOneWidget);
+    expect(find.text('#2'), findsOneWidget);
+    expect(find.text('bytes=0-1048575'), findsOneWidget);
+    expect(find.text('1.0 MB / 1.0 MB'), findsOneWidget);
+    expect(find.text('Done'), findsOneWidget);
+    expect(find.text('Going'), findsOneWidget);
+
+    // Tapping it again folds the details away.
+    await tester.tap(find.text('the-thing.mp4'));
+    await tester.pump();
+    expect(find.text('Status'), findsNothing);
   });
 
   testWidgets('the downloads tab lists what is waiting and clears it',

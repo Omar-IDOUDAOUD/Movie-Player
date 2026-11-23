@@ -59,8 +59,7 @@ class _FolderTabState extends State<FolderTab> {
             children: [
               for (final folder in _savedFolders)
                 OutlinedButton.icon(
-                  onPressed:
-                      _restoring ? null : () => _openSavedFolder(folder),
+                  onPressed: _restoring ? null : () => _openSavedFolder(folder),
                   icon: const Icon(Icons.folder_rounded),
                   label: Text(folder.name),
                 ),

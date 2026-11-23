@@ -10,6 +10,7 @@ import 'package:movie_player/ad_filter.dart';
 import 'package:movie_player/download_manager.dart';
 import 'package:movie_player/link_parser.dart';
 import 'package:movie_player/pages/player/player_page.dart';
+import 'package:movie_player/quality_picker.dart';
 import 'package:movie_player/video_requests.dart';
 
 /// The "Web page" tab: a small browser.
@@ -446,7 +447,9 @@ try {
     final url = resource.url?.toString();
 
     if (url == null) return;
-    if (!isVideoRequest(url, initiatorType: resource.initiatorType)) return;
+    if (!isVideoRequest(url, 
+    // initiatorType: resource.initiatorType
+    )) return;
 
     final uri = Uri.tryParse(url);
     if (uri == null) return;
@@ -503,11 +506,50 @@ try {
   /// Hands [url] to the downloader, which fetches it in pieces and
   /// keeps every byte it gets, so a pause or a dropped connection
   /// resumes where it stopped. The Downloads tab shows the rest.
+  ///
+  /// An address that offers several qualities (a HLS master
+  /// playlist, a DASH manifest) asks which one first; everything
+  /// else starts straight away.
   Future<void> _downloadVideo(String url) async {
+    DownloadInspection inspection;
+    try {
+      inspection = await DownloadManager.instance.inspect(url);
+    } catch (_) {
+      // The manifest could not be read: taking the address as it
+      // is still gets the user a file.
+      inspection = DownloadInspection(
+        url: url,
+        options: const [],
+        fileName: DownloadManager.nameFor(url),
+      );
+    }
+
+    if (!mounted) return;
+    if (inspection.options.isEmpty) {
+      await _startDownload(inspection.url);
+      return;
+    }
+    final picked = await pickDownloadQuality(context, inspection);
+    if (picked == null || !mounted) return;
+    await _startDownload(
+      picked.url,
+      quality: picked.quality,
+      nameHint: qualityFileName(inspection.fileName, picked),
+    );
+  }
+
+  /// Queues the download and says where to watch it.
+  Future<void> _startDownload(
+    String url, {
+    String? quality,
+    String? nameHint,
+  }) async {
     final title = _activeTab.title;
     await DownloadManager.instance.start(
       url,
       pageTitle: title.isNotEmpty ? title : null,
+      quality: quality,
+      nameHint: nameHint,
     );
     if (!mounted) return;
     ScaffoldMessenger.of(context)
@@ -566,12 +608,8 @@ try {
                   itemBuilder: (context, index) => ListTile(
                     leading: const Icon(Icons.play_circle_outline_rounded),
                     title: Text(
-                      describeVideoUrl(
-                              videos.elementAt(videos.length - index - 1))
-                          .replaceAllMapped(
-                        RegExp(r'([/-])'),
-                        (match) => '${match[0]}\u2060',
-                      ),
+                      displayVideoUrl(
+                          videos.elementAt(videos.length - index - 1)),
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -1152,10 +1190,7 @@ class _VideoOfferToast extends StatelessWidget {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      describeVideoUrl(url).replaceAllMapped(
-                        RegExp(r'([/-])'),
-                        (match) => '${match[0]}\u2060',
-                      ),
+                      displayVideoUrl(url),
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(fontSize: 12, color: scheme.outline),

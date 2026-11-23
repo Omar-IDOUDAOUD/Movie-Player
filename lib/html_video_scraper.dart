@@ -15,7 +15,15 @@ import 'dart:io';
 
 /// What makes a url worth offering as a video.
 const _mediaExtensions = [
-  '.m3u8', '.mp4', '.mkv', '.webm', '.mov', '.m4v', '.avi', '.3gp', '.mpd',
+  '.m3u8',
+  '.mp4',
+  '.mkv',
+  '.webm',
+  '.mov',
+  '.m4v',
+  '.avi',
+  '.3gp',
+  '.mpd',
 ];
 
 /// Hosts whose embeds only play inside their own player, so following them
@@ -26,8 +34,7 @@ const _unplayableHosts = [
   'youtube-nocookie.com',
 ];
 
-const _userAgent =
-    'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 '
+const _userAgent = 'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 '
     '(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36';
 
 /// Loads [page] and returns every video url of it and its player iframes.
