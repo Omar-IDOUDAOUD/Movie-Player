@@ -14,7 +14,9 @@ class NetworkTab extends StatefulWidget {
 }
 
 class _NetworkTabState extends State<NetworkTab> {
-  final TextEditingController _urlController = TextEditingController(text: "https://vroba-store4-ikj.cdnz.quest/hls2/02/00107/afc36qbhk8yg_,l,n,.urlset/master.m3u8?t=CDv57UXPDWeLn5X4ewZZ-fLm8vP-Hsj6AEHjfWwA5YI&s=1795439800&e=43200&v=207120&i=0.3&sp=0");
+  final TextEditingController _urlController = TextEditingController(
+      text:
+          "https://vroba-store4-ikj.cdnz.quest/hls2/02/00107/afc36qbhk8yg_,l,n,.urlset/master.m3u8?t=CDv57UXPDWeLn5X4ewZZ-fLm8vP-Hsj6AEHjfWwA5YI&s=1795439800&e=43200&v=207120&i=0.3&sp=0");
   final TextEditingController _titleController = TextEditingController();
   bool _inputError = false;
 
@@ -81,8 +83,6 @@ class _NetworkTabState extends State<NetworkTab> {
         ),
       ),
     );
-
-
   }
 
   @override

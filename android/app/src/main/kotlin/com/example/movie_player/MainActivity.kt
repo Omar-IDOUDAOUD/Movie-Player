@@ -7,6 +7,7 @@ import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
     private var channel: MethodChannel? = null
+    private var shareChannel: MethodChannel? = null
 
     // The link that opened the app before Flutter was ready to hear it.
     private var pendingLink: String? = null
@@ -19,6 +20,28 @@ class MainActivity : FlutterActivity() {
                 "getInitialLink" -> {
                     result.success(pendingLink)
                     pendingLink = null
+                }
+                else -> result.notImplemented()
+            }
+        }
+        // Sending out: the browser menu's share action hands an
+        // address to the system share sheet.
+        shareChannel =
+            MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SHARE_CHANNEL)
+        shareChannel?.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "share" -> {
+                    val text = call.argument<String>("text")
+                    if (text.isNullOrBlank()) {
+                        result.error("bad_args", "Nothing to share", null)
+                    } else {
+                        val send = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, text)
+                        }
+                        startActivity(Intent.createChooser(send, null))
+                        result.success(null)
+                    }
                 }
                 else -> result.notImplemented()
             }
@@ -65,5 +88,6 @@ class MainActivity : FlutterActivity() {
 
     companion object {
         private const val CHANNEL = "movie_player/shared_link"
+        private const val SHARE_CHANNEL = "movie_player/share"
     }
 }

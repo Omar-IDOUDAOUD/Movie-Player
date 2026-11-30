@@ -14,6 +14,7 @@ import 'package:movie_player/main.dart';
 import 'package:movie_player/folder_repo.dart';
 import 'package:movie_player/pages/player/player_page.dart';
 import 'package:movie_player/pages/folder_videos/folder_videos_page.dart';
+import 'package:movie_player/pages/home/home_page.dart';
 import 'package:movie_player/pages/home/tabs/web_page_tab.dart';
 import 'package:movie_player/link_parser.dart';
 import 'package:movie_player/watch_history.dart';
@@ -110,6 +111,9 @@ void main() {
     await tester.pumpWidget(const MoviePlayer());
     await openTab(tester, 'Network');
 
+    // The field starts with an address of its own; an empty one
+    // must still be refused.
+    await tester.enterText(videoUrlField(), '');
     await tester.tap(find.byIcon(Icons.play_arrow_rounded));
     await tester.pump();
 
@@ -135,6 +139,7 @@ void main() {
     await tester.pumpWidget(const MoviePlayer());
     await openTab(tester, 'Network');
 
+    await tester.enterText(videoUrlField(), '');
     await tester.tap(find.byIcon(Icons.play_arrow_rounded));
     await tester.pump();
     expect(find.text('Enter a valid video url'), findsOneWidget);
@@ -363,14 +368,23 @@ void main() {
 
   // --------------------------------------------------------------- browser
 
-  /// Pumps the app on the browser tab of the landing page.
-  Future<void> openBrowser(WidgetTester tester) async {
-    SharedPreferences.setMockInitialValues({});
+  /// Pumps the app on the browser tab of the landing page. [prefs]
+  /// seeds what the last run remembered (the browser history).
+  Future<void> openBrowser(
+    WidgetTester tester, {
+    Map<String, Object> prefs = const {},
+  }) async {
+    SharedPreferences.setMockInitialValues(prefs);
     await tester.pumpWidget(const MoviePlayer());
     await tester.pumpAndSettle();
     await openTab(tester, 'Web page');
     await tester.pumpAndSettle();
   }
+
+  /// The browser's state, where a reported video request, a system
+  /// back press or the menu would land.
+  WebPageTabState browserState(WidgetTester tester) =>
+      tester.state<WebPageTabState>(find.byType(WebPageTab));
 
   testWidgets('the web page tab is a browser', (WidgetTester tester) async {
     await openBrowser(tester);
@@ -460,11 +474,170 @@ void main() {
     expect(find.byIcon(Icons.shield_outlined), findsNothing);
   });
 
-  // ------------------------------------------------------------ video offer
+  testWidgets('the browser menu holds the blocker, history and share',
+      (WidgetTester tester) async {
+    await openBrowser(tester);
 
-  /// The browser's state, where a reported video request would land.
-  WebPageTabState browserState(WidgetTester tester) =>
-      tester.state<WebPageTabState>(find.byType(WebPageTab));
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(PopupMenuItem<String>), findsNWidgets(3));
+    expect(find.text('Block ads: on'), findsOneWidget);
+    expect(
+      find.widgetWithText(PopupMenuItem<String>, 'History'),
+      findsOneWidget,
+    );
+    expect(find.text('Share'), findsOneWidget);
+  });
+
+  testWidgets('the menu switches the ad blocker like the shield does',
+      (WidgetTester tester) async {
+    await openBrowser(tester);
+
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Block ads: on'));
+    await tester.pumpAndSettle();
+
+    // The shield in the strip follows the switch in the menu.
+    expect(find.byTooltip('Ad blocking'), findsOneWidget);
+    expect(find.byIcon(Icons.shield), findsNothing);
+    expect(find.byIcon(Icons.shield_outlined), findsOneWidget);
+  });
+
+  testWidgets('the menu hands the page address to Android share',
+      (WidgetTester tester) async {
+    await openBrowser(tester);
+    final shared = <MethodCall>[];
+    const channel = MethodChannel('movie_player/share');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      channel,
+      (call) async {
+        shared.add(call);
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null),
+    );
+
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Share'));
+    await tester.pumpAndSettle();
+
+    expect(shared, hasLength(1));
+    expect(shared.single.method, 'share');
+    expect(
+      (shared.single.arguments as Map<Object?, Object?>)['text'],
+      'https://www.google.com',
+    );
+    // The share sheet is Android's, so nothing of it shows here.
+    expect(find.byType(PlayerPage), findsNothing);
+  });
+
+  testWidgets('the history sheet says so when nothing was visited',
+      (WidgetTester tester) async {
+    await openBrowser(tester);
+
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(PopupMenuItem<String>, 'History'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('No pages visited yet'), findsOneWidget);
+    expect(find.text('Clear'), findsNothing);
+  });
+
+  testWidgets('the history sheet lists what the last run visited',
+      (WidgetTester tester) async {
+    await openBrowser(
+      tester,
+      prefs: {
+        'browser_history': jsonEncode([
+          {
+            'url': 'https://example.com/watch',
+            'title': 'Watch movies',
+            'at': DateTime.now().millisecondsSinceEpoch,
+          },
+          {
+            'url': 'https://flutter.dev',
+            'title': '',
+            'at': DateTime.now()
+                .subtract(const Duration(hours: 3))
+                .millisecondsSinceEpoch,
+          },
+        ]),
+      },
+    );
+
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(PopupMenuItem<String>, 'History'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Watch movies'), findsOneWidget);
+    // A page that never reported a title shows its host instead.
+    expect(find.text('flutter.dev · 3 h ago'), findsOneWidget);
+    expect(find.text('Clear'), findsOneWidget);
+  });
+
+  testWidgets('back steps the browser instead of leaving the app',
+      (WidgetTester tester) async {
+    await openBrowser(tester);
+    final platform = <MethodCall>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        platform.add(call);
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+
+    // The page in front has a previous link, so back goes into it
+    // and the app stays where it is.
+    browserState(tester).debugSetCanGoBack(true);
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+
+    expect(platform, isEmpty);
+    expect(find.byType(HomePage), findsOneWidget);
+    expect(find.byType(PlayerPage), findsNothing);
+  });
+
+  testWidgets('back leaves the app when the page has no history',
+      (WidgetTester tester) async {
+    await openBrowser(tester);
+    final platform = <MethodCall>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        platform.add(call);
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+
+    expect(
+      platform.map((call) => call.method),
+      contains('SystemNavigator.pop'),
+    );
+    // Nothing pops the landing page itself: the app leaves instead.
+    expect(find.byType(HomePage), findsOneWidget);
+  });
+
+  // ------------------------------------------------------------ video offer
 
   testWidgets('a video the page loads is offered at the bottom',
       (WidgetTester tester) async {

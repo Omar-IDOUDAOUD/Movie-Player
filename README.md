@@ -25,8 +25,9 @@ notes :
 
 
 +++ Browser
-+ add three dotes menu near add tab button, the menu contain add items : blocker toggle, history, share
-+ when trigger system back button , it should do back to previous link in browser
+<!-- + add three dotes menu near add tab button, the menu contain add items : blocker toggle, history, share -->
+<!-- + when trigger system back button , it should do back to previous link in browser -->
++ if the user click on system back icon, and the page has no previous link, then go to first app tab (Folder)
 
 +++ Watch History
 + the watch history should save the video title (either its filename (like vacation.mp4) or its metadata title stored inside the file's properties) video source url, watch length, total length, last watched at, webpage url, webpage title, player page settings... the unique value is the video source url,

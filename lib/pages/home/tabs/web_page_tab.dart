@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
 import 'package:movie_player/ad_filter.dart';
+import 'package:movie_player/browser_history.dart';
 import 'package:movie_player/download_manager.dart';
 import 'package:movie_player/link_parser.dart';
 import 'package:movie_player/pages/player/player_page.dart';
@@ -31,7 +32,16 @@ import 'package:movie_player/video_requests.dart';
 /// blockers stop ad requests ([adContentBlockers]), and a document
 /// start script hides what a blocked request leaves behind
 /// ([adHideScript]). The shield in the strip switches both off and on
-/// for every open page.
+/// for every open page; the menu next to the add-tab button carries
+/// the same switch, the browser's history and a share action.
+///
+/// The menu's history is every page that finished loading here,
+/// newest first and kept across restarts ([BrowserHistory]); tapping
+/// one opens it in the page in front. Share hands the address of the
+/// page in front to Android's share sheet, so it reaches any other
+/// app. The system back button is the browser's back button too: it
+/// steps one link back while the page in front has one, and only
+/// leaves the app when it hasn't ([WebPageTabState.goBack]).
 ///
 /// Every resource a page loads is watched ([isVideoRequest]): every
 /// find is remembered on its tab, and the tab in front offers its
@@ -139,6 +149,14 @@ class WebPageTabState extends State<WebPageTab> {
 
   /// Whether ad requests are blocked and ad leftovers hidden.
   var _adBlockOn = true;
+
+  /// Every page that finished loading in this browser, for the
+  /// menu's history sheet.
+  final BrowserHistory _history = BrowserHistory();
+
+  /// Where Android listens for a share request: the system share
+  /// sheet, opened by the menu's Share item.
+  static const _shareChannel = MethodChannel('movie_player/share');
 
   // bool get _canSnap {
   //   final last = _lastSnap;
@@ -267,6 +285,14 @@ try {
   void initState() {
     super.initState();
     _addressController.text = _activeTab.url;
+    _loadHistory();
+  }
+
+  /// Brings back the pages the last run visited, so the sheet has
+  /// them from the first opening on.
+  Future<void> _loadHistory() async {
+    await _history.load();
+    if (mounted) setState(() {});
   }
 
   @override
@@ -390,6 +416,18 @@ try {
     });
     if (tab.id == _activeId) _syncAddress();
     _refreshNavState(tab);
+    _rememberPage(tab);
+  }
+
+  /// Puts the page that just finished on the browser's history:
+  /// real pages only — blank tabs and `about:` pages are no use to
+  /// anyone coming back later.
+  void _rememberPage(_BrowserTab tab) {
+    final uri = Uri.tryParse(tab.url);
+    if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
+      return;
+    }
+    _history.record(tab.url, title: tab.title);
   }
 
   void _handleProgress(_BrowserTab tab, int progress) {
@@ -400,6 +438,9 @@ try {
   void _handleTitle(_BrowserTab tab, String? title) {
     if (!mounted || !_tabs.contains(tab)) return;
     setState(() => tab.title = title ?? '');
+    // The title usually lands after the page finished loading, so
+    // the entry recorded at load time gets it here.
+    if (tab.title.isNotEmpty) _history.updateTitle(tab.url, tab.title);
   }
 
   void _handleHistory(_BrowserTab tab, String? url) {
@@ -428,6 +469,176 @@ try {
     }
   }
 
+  /// Steps the page in front one link back, for the system back
+  /// button. Returns false when there is no previous link — a fresh
+  /// page, or no web view yet — so the caller can fall back to
+  /// closing the app.
+  bool goBack() {
+    final tab = _activeTab;
+    if (!tab.canGoBack) return false;
+    tab.controller?.goBack();
+    return true;
+  }
+
+  // ---------------------------------------------------------------- menu
+
+  /// What the strip's menu runs: the ad blocker switch, the history
+  /// sheet, or Android's share sheet for the page in front.
+  void _onMenuSelected(String action) {
+    switch (action) {
+      case 'blocker':
+        _toggleAdBlock();
+      case 'history':
+        _showHistory();
+      case 'share':
+        _sharePage();
+    }
+  }
+
+  /// The pages this browser visited, newest first: tap one to open
+  /// it in the page in front, or clear the lot.
+  void _showHistory() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      constraints:
+          BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .7),
+      builder: (sheetContext) {
+        var entries = _history.entries;
+        return StatefulBuilder(
+          builder: (context, setSheetState) => SafeArea(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 16, 8, 4),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'History',
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                      ),
+                      if (entries.isNotEmpty)
+                        TextButton(
+                          onPressed: () async {
+                            await _history.clear();
+                            setSheetState(() => entries = _history.entries);
+                          },
+                          child: const Text('Clear'),
+                        ),
+                    ],
+                  ),
+                ),
+                if (entries.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.all(24),
+                    child: Text(
+                      'No pages visited yet',
+                      textAlign: TextAlign.center,
+                    ),
+                  )
+                else
+                  Flexible(
+                    child: ListView.builder(
+                      shrinkWrap: true,
+                      itemCount: entries.length,
+                      itemBuilder: (context, index) {
+                        final entry = entries[index];
+                        final host = Uri.tryParse(entry.url)
+                                ?.host
+                                .replaceFirst('www.', '') ??
+                            entry.url;
+                        return ListTile(
+                          leading: const Icon(Icons.language, size: 20),
+                          title: Text(
+                            entry.title.isNotEmpty ? entry.title : host,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: Text(
+                            '$host · ${_when(entry.at)}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          onTap: () {
+                            Navigator.pop(sheetContext);
+                            _openFromHistory(entry.url);
+                          },
+                        );
+                      },
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  /// Opens a remembered page in the page in front, the way typing
+  /// its address would.
+  void _openFromHistory(String url) {
+    final tab = _activeTab;
+    setState(() {
+      tab.url = url;
+      tab.title = '';
+      tab.offerUrl = null;
+      // Without a web view nothing will report progress back.
+      if (tab.controller != null) tab.progress = 0;
+    });
+    _syncAddress();
+    _onController(
+      (controller) => controller.loadUrl(
+        urlRequest: URLRequest(url: WebUri(url)),
+      ),
+    );
+  }
+
+  /// Hands the address of the page in front to Android's share
+  /// sheet, so it can go to any other app.
+  Future<void> _sharePage() async {
+    final url = _activeTab.url.trim();
+    if (url.isEmpty) {
+      _say('Nothing to share');
+      return;
+    }
+    try {
+      await _shareChannel.invokeMethod<void>('share', {'text': url});
+    } catch (_) {
+      // No Android behind us (widget tests, desktop): copying is
+      // the closest thing to sharing.
+      var copied = false;
+      try {
+        await Clipboard.setData(ClipboardData(text: url));
+        copied = true;
+      } catch (_) {
+        // Nowhere to copy to either; saying so would be a lie.
+      }
+      if (copied) _say('Link copied');
+    }
+  }
+
+  void _say(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  /// How long ago [at] was, the way a history reads.
+  static String _when(DateTime at) {
+    final age = DateTime.now().difference(at);
+    if (age.inMinutes < 1) return 'just now';
+    if (age.inMinutes < 60) return '${age.inMinutes} min ago';
+    if (age.inHours < 24) return '${age.inHours} h ago';
+    if (age.inDays < 2) return 'yesterday';
+    if (age.inDays < 365) return '${age.inDays} days ago';
+    return '${at.year}';
+  }
+
   // ------------------------------------------------------- video offer
 
   /// A resource the page finished loading: when it looks like a
@@ -447,9 +658,7 @@ try {
     final url = resource.url?.toString();
 
     if (url == null) return;
-    if (!isVideoRequest(url, 
-    // initiatorType: resource.initiatorType
-    )) return;
+    if (!isVideoRequest(url)) return;
 
     final uri = Uri.tryParse(url);
     if (uri == null) return;
@@ -663,6 +872,14 @@ try {
       if (!tab.videos.contains(url)) tab.videos.add(url);
       tab.offerUrl = url;
     });
+  }
+
+  /// Pretends the page in front has a previous link, which only a
+  /// real web view can report. Widget tests use it to see the system
+  /// back button handed over to the browser.
+  @visibleForTesting
+  void debugSetCanGoBack(bool value) {
+    setState(() => _activeTab.canGoBack = value);
   }
 
   /// `target="_blank"` and `window.open()`: keep the link inside the
@@ -880,6 +1097,47 @@ try {
             onPressed: _newTab,
             icon: const Icon(Icons.add_rounded),
             tooltip: 'New tab',
+          ),
+          PopupMenuButton<String>(
+            key: const ValueKey('browser-menu'),
+            tooltip: 'More',
+            icon: const Icon(Icons.more_vert, size: 20),
+            onSelected: _onMenuSelected,
+            itemBuilder: (_) => [
+              PopupMenuItem(
+                value: 'blocker',
+                child: Row(
+                  children: [
+                    Icon(
+                      _adBlockOn ? Icons.shield : Icons.shield_outlined,
+                      size: 20,
+                    ),
+                    const SizedBox(width: 10),
+                    Text(_adBlockOn ? 'Block ads: on' : 'Block ads: off'),
+                  ],
+                ),
+              ),
+              const PopupMenuItem(
+                value: 'history',
+                child: Row(
+                  children: [
+                    Icon(Icons.history, size: 20),
+                    SizedBox(width: 10),
+                    Text('History'),
+                  ],
+                ),
+              ),
+              const PopupMenuItem(
+                value: 'share',
+                child: Row(
+                  children: [
+                    Icon(Icons.share, size: 20),
+                    SizedBox(width: 10),
+                    Text('Share'),
+                  ],
+                ),
+              ),
+            ],
           ),
         ],
       ),

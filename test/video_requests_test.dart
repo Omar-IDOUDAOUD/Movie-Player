@@ -25,12 +25,10 @@ void main() {
     expect(isVideoRequest('https://cdn.example.com/chunk-1.m4s'), isFalse);
   });
 
-  test('media elements without an extension count', () {
+  test('addresses without a media extension are not offered', () {
+    // The initiator type the page reported suggested non-video urls
+    // too often, so only the address itself decides.
     const signed = 'https://cdn.example.com/v/abc123?expires=1&sig=2';
-    expect(isVideoRequest(signed, initiatorType: 'video'), isTrue);
-    expect(isVideoRequest(signed, initiatorType: 'audio'), isTrue);
-    // The same address fetched as an image is just an image.
-    expect(isVideoRequest(signed, initiatorType: 'img'), isFalse);
     expect(isVideoRequest(signed), isFalse);
   });
 
@@ -38,10 +36,6 @@ void main() {
     expect(isVideoRequest('blob:https://example.com/1234'), isFalse);
     expect(isVideoRequest('data:video/mp4;base64,AAAA'), isFalse);
     expect(isVideoRequest('file:///videos/movie.mp4'), isFalse);
-    expect(
-      isVideoRequest('file:///videos/movie.mp4', initiatorType: 'video'),
-      isFalse,
-    );
   });
 
   test('the shown address drops the query and shortens long ones', () {

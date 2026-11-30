@@ -18,7 +18,8 @@ import 'package:movie_player/html_video_scraper.dart' show isVideoUrl;
 /// (`video`, `audio`, `img`, ...) when the page reported one. Only
 /// plain web addresses count: `blob:`, `data:` and local files are
 /// nothing the app's player could open from a page.
-bool isVideoRequest(String url, 
+bool isVideoRequest(
+  String url,
 // {String? initiatorType}
 ) {
   final uri = Uri.tryParse(url);
