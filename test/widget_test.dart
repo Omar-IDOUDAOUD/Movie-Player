@@ -77,17 +77,12 @@ void main() {
     // The first tab is the folder one.
     expect(find.text('Play videos from folder'), findsOneWidget);
     expect(find.text('Select a Folder'), findsOneWidget);
-    // All tabs stay built (IndexedStack): the network tab's two inputs
-    // and the browser address field. Hidden tabs are offstage, so these
-    // look past the offstage nodes.
-    expect(find.byType(TextField, skipOffstage: false), findsNWidgets(3));
-    expect(
-      find.text('Play Network Video', skipOffstage: false),
-      findsOneWidget,
-    );
-    // The web page tab is a browser: page strip and address controls.
-    expect(find.byTooltip('New tab', skipOffstage: false), findsOneWidget);
-    expect(find.byTooltip('Back', skipOffstage: false), findsOneWidget);
+    // Only the tab in front is built: none of the other four is
+    // stacked behind the folder one.
+    expect(find.byType(TextField), findsNothing);
+    expect(find.text('Play Network Video'), findsNothing);
+    expect(find.byTooltip('New tab'), findsNothing);
+    expect(find.byTooltip('Back'), findsNothing);
     // Nothing was saved yet, so the section stays hidden.
     expect(find.text('Picked folders'), findsNothing);
     // History lives in its own tab now, not in the app bar.
@@ -100,11 +95,11 @@ void main() {
     await tester.pump();
   }
 
-  /// The landing page inputs in order: title, video url (Network tab),
-  /// page url (Web page tab). Hidden tabs are offstage, so the indices
-  /// are taken across all of them.
-  Finder videoUrlField() => find.byType(TextField, skipOffstage: false).at(1);
-  Finder pageUrlField() => find.byType(TextField, skipOffstage: false).at(2);
+  /// The inputs of the tab in front: the Network tab's title and
+  /// url, or the Web page tab's address field. Only the tab showing
+  /// is built, so each finder speaks for its own tab.
+  Finder videoUrlField() => find.byType(TextField).at(1);
+  Finder pageUrlField() => find.byType(TextField).at(0);
 
   testWidgets('empty url shows an error instead of opening the player',
       (WidgetTester tester) async {
@@ -558,20 +553,30 @@ void main() {
       (WidgetTester tester) async {
     await openBrowser(tester);
 
-    final shield = find.byTooltip('Ad blocking');
-    expect(shield, findsOneWidget);
-    // On by default: the filled shield.
+    // The switch lives in the strip's menu: on by default, so the
+    // menu says so and carries the filled shield.
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    expect(find.text('Block ads: on'), findsOneWidget);
     expect(find.byIcon(Icons.shield), findsOneWidget);
 
-    await tester.tap(shield);
-    await tester.pump();
+    await tester.tap(find.text('Block ads: on'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    expect(find.text('Block ads: off'), findsOneWidget);
     expect(find.byIcon(Icons.shield_outlined), findsOneWidget);
     expect(find.byIcon(Icons.shield), findsNothing);
 
-    await tester.tap(shield);
-    await tester.pump();
+    // And back on again.
+    await tester.tap(find.text('Block ads: off'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    expect(find.text('Block ads: on'), findsOneWidget);
     expect(find.byIcon(Icons.shield), findsOneWidget);
-    expect(find.byIcon(Icons.shield_outlined), findsNothing);
   });
 
   testWidgets('the browser menu holds the blocker, history and share',
@@ -588,21 +593,6 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('Share'), findsOneWidget);
-  });
-
-  testWidgets('the menu switches the ad blocker like the shield does',
-      (WidgetTester tester) async {
-    await openBrowser(tester);
-
-    await tester.tap(find.byTooltip('More'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Block ads: on'));
-    await tester.pumpAndSettle();
-
-    // The shield in the strip follows the switch in the menu.
-    expect(find.byTooltip('Ad blocking'), findsOneWidget);
-    expect(find.byIcon(Icons.shield), findsNothing);
-    expect(find.byIcon(Icons.shield_outlined), findsOneWidget);
   });
 
   testWidgets('the menu hands the page address to Android share',

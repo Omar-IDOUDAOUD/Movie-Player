@@ -31,17 +31,17 @@ import 'package:movie_player/video_requests.dart';
 /// Ad blocking runs on two levels: the WebView's native content
 /// blockers stop ad requests ([adContentBlockers]), and a document
 /// start script hides what a blocked request leaves behind
-/// ([adHideScript]). The shield in the strip switches both off and on
-/// for every open page; the menu next to the add-tab button carries
-/// the same switch, the browser's history and a share action.
+/// ([adHideScript]). The menu next to the add-tab button switches
+/// both off and on for every open page, and holds the browser's
+/// history and a share action.
 ///
 /// The menu's history is every page that finished loading here,
 /// newest first and kept across restarts ([BrowserHistory]); tapping
 /// one opens it in the page in front. Share hands the address of the
 /// page in front to Android's share sheet, so it reaches any other
-/// app. The system back button is the browser's back button too: it
-/// steps one link back while the page in front has one, and only
-/// leaves the app when it hasn't ([WebPageTabState.goBack]).
+/// app. The system back button asks the browser for a previous link
+/// first ([WebPageTabState.goBack]), so a page can be stepped out of
+/// without leaving the app.
 ///
 /// Every resource a page loads is watched ([isVideoRequest]): every
 /// find is remembered on its tab, and the tab in front offers its
@@ -112,7 +112,7 @@ class WebPageTabState extends State<WebPageTab> {
   var _activeId = 0;
   var _nextTabId = 1;
 
-  bool _hideNextToasts = false ;
+  bool _hideNextToasts = false;
 
   final TextEditingController _addressController = TextEditingController();
   final FocusNode _addressFocus = FocusNode();
@@ -125,11 +125,6 @@ class WebPageTabState extends State<WebPageTab> {
   /// A real web view only exists on mobile; everywhere else (widget
   /// tests, desktop runs) the chrome still builds and shows a notice.
   bool get _hasWebView => Platform.isAndroid || Platform.isIOS;
-
-  /// Height of the floating top bar: the 44px strip plus the 56px
-  /// address row. The spacer and the slide distance both use it, so
-  /// the bar always exactly covers the room reserved for it.
-  static const _topBarHeight = 44.0 + 56.0;
 
   /// How far the page must move before the bar snaps, in logical
   /// pixels. The web view reports raw device pixels, so this is scaled
@@ -711,7 +706,7 @@ try {
 
   /// Hides the card; the video stays on the tab's list.
   void _dismissOffer() {
-    _hideNextToasts = true ;
+    _hideNextToasts = true;
     final tab = _activeTab;
     if (tab.offerUrl == null) return;
     setState(() => tab.offerUrl = null);

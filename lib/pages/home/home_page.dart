@@ -14,8 +14,9 @@ import 'package:movie_player/pages/home/tabs/web_page_tab.dart';
 /// take the full height (the web page tab turns it into a floating
 /// browser bar instead).
 ///
-/// All tabs stay built ([IndexedStack]) so a tab keeps its state (typed
-/// urls, open browser pages) while another one is showing.
+/// Only the tab in front is built: switching builds the next one and
+/// lets the previous go — nothing is stacked behind the tab showing,
+/// so a tab starts fresh when you come back to it.
 ///
 /// The system back button belongs to the browser first: while the
 /// "Web page" tab has a previous link, back steps into it. With no
@@ -80,16 +81,15 @@ class _HomePageState extends State<HomePage> {
         body: SafeArea(
           top: true,
           bottom: false,
-          child: IndexedStack(
-            index: _tabIndex,
-            children: [
-              const FolderTab(),
-              const NetworkTab(),
-              WebPageTab(key: _webKey),
-              const DownloadsTab(),
-              const HistoryTab(),
-            ],
-          ),
+          // The tab in front and nothing else: the one that was
+          // showing is let go instead of being stacked behind it.
+          child: switch (_tabIndex) {
+            0 => const FolderTab(),
+            1 => const NetworkTab(),
+            2 => WebPageTab(key: _webKey),
+            3 => const DownloadsTab(),
+            _ => const HistoryTab(),
+          },
         ),
         bottomNavigationBar: NavigationBar(
           selectedIndex: _tabIndex,
