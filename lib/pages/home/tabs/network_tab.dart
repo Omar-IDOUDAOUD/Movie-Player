@@ -111,6 +111,7 @@ class _NetworkTabState extends State<NetworkTab> {
           children: [
             Expanded(
               child: TextField(
+                maxLines: 10,
                 controller: _urlController,
                 keyboardType: TextInputType.url,
                 textInputAction: TextInputAction.go,

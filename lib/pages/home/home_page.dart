@@ -18,8 +18,10 @@ import 'package:movie_player/pages/home/tabs/web_page_tab.dart';
 /// urls, open browser pages) while another one is showing.
 ///
 /// The system back button belongs to the browser first: while the
-/// "Web page" tab has a previous link, back steps into it; only when
-/// it hasn't does the app leave ([WebPageTabState.goBack]).
+/// "Web page" tab has a previous link, back steps into it. With no
+/// previous link (or on any other tab) back goes to the first tab —
+/// the Folder one — and only a press on that first tab leaves the
+/// app ([WebPageTabState.goBack]).
 class HomePage extends StatefulWidget {
   const HomePage({super.key, required this.onToggleTheme});
 
@@ -32,6 +34,9 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   /// Which tab is showing.
   var _tabIndex = 0;
+
+  /// The first tab, "Folder": back always lands here first.
+  static const _folderTabIndex = 0;
 
   /// Index of the "Web page" tab in the destinations below, where
   /// the system back button hands over to the browser.
@@ -53,7 +58,7 @@ class _HomePageState extends State<HomePage> {
       child: Scaffold(
         // The app bar belongs to the folder tab only; the other tabs
         // make the full height their own.
-        appBar: _tabIndex == 0
+        appBar: _tabIndex == _folderTabIndex
             ? AppBar(
                 title: const Text('MPlayer'),
                 centerTitle: true,
@@ -124,15 +129,22 @@ class _HomePageState extends State<HomePage> {
   }
 
   /// One press of the system back button: the browser steps one
-  /// link back while it can, and the app leaves when it can't —
-  /// dialogs and sheets above this page are popped by the navigator
-  /// before this is ever asked.
+  /// link back while it can; with no previous link — or on any other
+  /// tab — back goes to the first tab (Folder), and only a press on
+  /// that first tab leaves the app. Dialogs and sheets above this
+  /// page are popped by the navigator before this is ever asked.
   void _handleBack() {
     if (_tabIndex == _webTabIndex &&
         (_webKey.currentState?.goBack() ?? false)) {
       return;
     }
-    // First route of the app: nothing to pop back to, so leave.
+    if (_tabIndex != _folderTabIndex) {
+      // A hidden tab must not keep the keyboard for its inputs.
+      FocusManager.instance.primaryFocus?.unfocus();
+      setState(() => _tabIndex = _folderTabIndex);
+      return;
+    }
+    // First tab of the first route: nothing to pop back to, so leave.
     SystemNavigator.pop();
   }
 }

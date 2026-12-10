@@ -263,6 +263,80 @@ void main() {
     expect(await WatchHistory.load(), hasLength(2));
   });
 
+  test('watch history keeps the page and the player settings', () async {
+    SharedPreferences.setMockInitialValues({});
+
+    await WatchHistory.record(
+      WatchHistoryEntry(
+        uri: 'https://cdn.example.com/trip/vacation.mp4',
+        title: 'vacation.mp4',
+        durationMs: 60000,
+        positionMs: 12000,
+        watchedAt: DateTime.fromMillisecondsSinceEpoch(1700000000000),
+        webPageUrl: 'https://example.com/watch',
+        webPageTitle: 'Summer trip',
+        settings: PlayerSettings(
+          speed: 1.5,
+          movieMode: false,
+          zoom: 2,
+          panX: 10,
+          panY: -4,
+        ),
+      ),
+    );
+
+    final entry = (await WatchHistory.load()).single;
+    expect(entry.webPageUrl, 'https://example.com/watch');
+    expect(entry.webPageTitle, 'Summer trip');
+    expect(entry.settings.speed, 1.5);
+    expect(entry.settings.movieMode, false);
+    expect(entry.settings.zoom, 2);
+    expect(entry.settings.panX, 10);
+    expect(entry.settings.panY, -4);
+  });
+
+  test('watch history reads entries saved without the newer keys', () async {
+    // Written by an older version: no page, no settings in the row.
+    SharedPreferences.setMockInitialValues({
+      'watch_history': jsonEncode([
+        {
+          'uri': 'file:///v/old.mp4',
+          'title': 'old.mp4',
+          'durationMs': 60000,
+          'positionMs': 5000,
+          'watchedAt': 1700000000000,
+        },
+      ]),
+    });
+
+    final entry = (await WatchHistory.load()).single;
+    expect(entry.webPageUrl, isNull);
+    expect(entry.webPageTitle, isNull);
+    expect(entry.settings.speed, 1);
+    expect(entry.settings.movieMode, true);
+    expect(entry.settings.zoom, 1);
+    expect(entry.settings.panX, 0);
+    expect(entry.settings.panY, 0);
+  });
+
+  test('watch progress resumes from the history except near the end', () {
+    final watched = makeHistoryEntry('file:///v/one.mp4', positionMs: 120000);
+
+    // The saved watch position is where playback continues.
+    expect(watched.resumePositionMs(600000), 120000);
+    // An unknown duration or nothing watched: start over.
+    expect(watched.resumePositionMs(0), isNull);
+    expect(
+      makeHistoryEntry('file:///v/zero.mp4', positionMs: 0)
+          .resumePositionMs(600000),
+      isNull,
+    );
+    // Only the last ten seconds left: start over; a little further
+    // back and the watch continues.
+    expect(watched.resumePositionMs(125000), isNull);
+    expect(watched.resumePositionMs(135000), 120000);
+  });
+
   testWidgets('saved folders show as buttons under "Picked folders"',
       (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({
@@ -339,6 +413,32 @@ void main() {
     expect(find.byType(LinearProgressIndicator), findsOneWidget);
     // No thumbnail can be generated in a test: the tile falls back to an icon.
     expect(find.byIcon(Icons.video_file_outlined), findsOneWidget);
+    // Nothing was saved about a page: no "via" line.
+    expect(find.textContaining('via '), findsNothing);
+  });
+
+  testWidgets('history tile names the page the video came from',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({
+      'watch_history': jsonEncode([
+        {
+          'uri': 'https://cdn.example.com/trip/vacation.mp4',
+          'title': 'vacation.mp4',
+          'durationMs': 60000,
+          'positionMs': 5000,
+          'watchedAt': 1700000000000,
+          'webPageUrl': 'https://example.com/watch',
+          'webPageTitle': 'Summer trip',
+        },
+      ]),
+    });
+
+    await tester.pumpWidget(const MoviePlayer());
+    await openTab(tester, 'History');
+    await tester.pumpAndSettle();
+
+    expect(find.text('vacation.mp4'), findsOneWidget);
+    expect(find.text('via Summer trip'), findsOneWidget);
   });
 
   testWidgets('tapping a history entry opens the player for it',
@@ -610,7 +710,7 @@ void main() {
     expect(find.byType(PlayerPage), findsNothing);
   });
 
-  testWidgets('back leaves the app when the page has no history',
+  testWidgets('back goes to the first tab when the page has no history',
       (WidgetTester tester) async {
     await openBrowser(tester);
     final platform = <MethodCall>[];
@@ -629,11 +729,77 @@ void main() {
     await tester.binding.handlePopRoute();
     await tester.pump();
 
+    // No previous link: back lands on the first tab (Folder) instead
+    // of leaving the app.
+    expect(platform, isEmpty);
+    expect(
+      tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+      0,
+    );
+    expect(find.text('Play videos from folder'), findsOneWidget);
+    expect(find.byType(HomePage), findsOneWidget);
+  });
+
+  testWidgets('back from another tab goes to the first tab',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(const MoviePlayer());
+    await tester.pumpAndSettle();
+    await openTab(tester, 'Downloads');
+    await tester.pumpAndSettle();
+
+    final platform = <MethodCall>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        platform.add(call);
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+
+    expect(platform, isEmpty);
+    expect(
+      tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+      0,
+    );
+    expect(find.text('Play videos from folder'), findsOneWidget);
+  });
+
+  testWidgets('back on the first tab leaves the app',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(const MoviePlayer());
+    await tester.pumpAndSettle();
+
+    final platform = <MethodCall>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        platform.add(call);
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+
+    // Already on the first tab of the first route: nothing to pop, so
+    // the app leaves.
     expect(
       platform.map((call) => call.method),
       contains('SystemNavigator.pop'),
     );
-    // Nothing pops the landing page itself: the app leaves instead.
     expect(find.byType(HomePage), findsOneWidget);
   });
 

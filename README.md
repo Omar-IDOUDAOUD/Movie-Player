@@ -27,20 +27,15 @@ notes :
 +++ Browser
 <!-- + add three dotes menu near add tab button, the menu contain add items : blocker toggle, history, share -->
 <!-- + when trigger system back button , it should do back to previous link in browser -->
-+ if the user click on system back icon, and the page has no previous link, then go to first app tab (Folder)
+<!-- + if the user click on system back icon, and the page has no previous link, then go to first app tab (Folder) -->
 
 +++ Watch History
-+ the watch history should save the video title (either its filename (like vacation.mp4) or its metadata title stored inside the file's properties) video source url, watch length, total length, last watched at, webpage url, webpage title, player page settings... the unique value is the video source url,
+<!-- + the watch history should save the video title (either its filename (like vacation.mp4) or its metadata title stored inside the file's properties) video source url, watch length, total length, last watched at, webpage url, webpage title, player page settings... the unique value is the video source url, -->
 
 +++ Player 
-+ automatically save the video watch progress every two minutes and when page dispose
-+ when open the player it should check the watch history if it already has the video resource url that being played, if yes get the last watch progress
+<!-- + automatically save the video watch progress every two minutes and when page dispose -->
+<!-- + when open the player it should check the watch history if it already has the video resource url that being played, if yes get the last watch progress -->
 
-
-
-
-
-
-+ the vedio title used in history page, it should be the video name/title if not found or the webpage played from title
+<!-- + the vedio title used in history page, it should be the video name/title if not found or the webpage played from title -->
 
 + subtitle

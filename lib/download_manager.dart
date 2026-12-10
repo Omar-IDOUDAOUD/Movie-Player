@@ -15,6 +15,7 @@ class DownloadEntry {
     required this.fileName,
     required this.dirPath,
     this.pageTitle,
+    this.pageUrl,
     this.hls = false,
     this.quality,
   });
@@ -34,6 +35,10 @@ class DownloadEntry {
   /// Page the video was offered on, when there was one — what the
   /// row says the file came from.
   final String? pageTitle;
+
+  /// Address of that page, saved with the watch history when the
+  /// finished file is played; null when there was no page.
+  final String? pageUrl;
 
   /// Whether [url] is a HLS playlist: its segments are fetched one
   /// by one and stitched together, instead of one byte stream.
@@ -106,6 +111,7 @@ class DownloadEntry {
         'fileName': fileName,
         'dirPath': dirPath,
         'pageTitle': pageTitle,
+        'pageUrl': pageUrl,
         'hls': hls,
         'quality': quality,
         'totalBytes': totalBytes,
@@ -125,6 +131,7 @@ class DownloadEntry {
         fileName: map['fileName']! as String,
         dirPath: map['dirPath']! as String,
         pageTitle: map['pageTitle'] as String?,
+        pageUrl: map['pageUrl'] as String?,
         hls: map['hls'] as bool? ?? false,
         quality: map['quality'] as String?,
       )
@@ -473,6 +480,7 @@ class DownloadManager {
   Future<DownloadEntry> start(
     String url, {
     String? pageTitle,
+    String? pageUrl,
     String? quality,
     String? nameHint,
   }) async {
@@ -497,6 +505,7 @@ class DownloadManager {
       fileName: _uniqueName(nameHint ?? _nameFor(url, hls)),
       dirPath: dirPath,
       pageTitle: pageTitle,
+      pageUrl: pageUrl,
       hls: hls,
       quality: quality,
     );

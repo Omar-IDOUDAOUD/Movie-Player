@@ -97,7 +97,8 @@ class _DownloadsTabState extends State<DownloadsTab> {
       MaterialPageRoute(
         builder: (_) => PlayerPage(
           videoFile: file,
-          videoTitle: entry.pageTitle,
+          webPageTitle: entry.pageTitle,
+          webPageUrl: entry.pageUrl,
         ),
       ),
     );
@@ -240,7 +241,7 @@ class _DownloadsTabState extends State<DownloadsTab> {
     final going = entry.pieces.where((p) => p.active).length;
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12), 
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

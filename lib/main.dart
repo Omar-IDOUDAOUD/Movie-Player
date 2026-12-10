@@ -122,7 +122,7 @@ class _MoviePlayerState extends State<MoviePlayer> {
       if (!mounted) return;
       _navigatorKey.currentState?.push(
         MaterialPageRoute(
-          builder: (_) => PlayerPage(videoUri: link, videoTitle: ''),
+          builder: (_) => PlayerPage(videoUri: link),
         ),
       );
     }

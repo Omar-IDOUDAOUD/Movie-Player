@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:developer';
 import 'dart:io';
 import 'dart:math' show max, min;
@@ -5,14 +6,20 @@ import 'dart:math' show max, min;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:movie_player/watch_history.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video_player/video_player.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 /// Plays a video from a local [videoFile] or from a network [videoUri].
 class PlayerPage extends StatefulWidget {
-  const PlayerPage({super.key, this.videoFile, this.videoUri, this.videoTitle})
-      : assert(
+  const PlayerPage({
+    super.key,
+    this.videoFile,
+    this.videoUri,
+    this.videoTitle,
+    this.webPageUrl,
+    this.webPageTitle,
+    this.settings,
+  }) : assert(
           videoFile != null || videoUri != null,
           'Either videoFile or videoUri must be provided.',
         );
@@ -20,6 +27,15 @@ class PlayerPage extends StatefulWidget {
   final File? videoFile;
   final Uri? videoUri;
   final String? videoTitle;
+
+  /// The page the video was found on, when it came from the browser:
+  /// saved with the watch history, not used as the video's title.
+  final String? webPageUrl;
+  final String? webPageTitle;
+
+  /// The player settings the watch history holds for this video,
+  /// restored when it plays again; null starts from the defaults.
+  final PlayerSettings? settings;
 
   @override
   State<PlayerPage> createState() => _PlayerPageState();
@@ -31,11 +47,21 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   /// Initialized once in [initState], building must not start it again.
   late final Future<void> _initialization;
 
-  SharedPreferences? _prefs;
   bool _pausedByLifecycle = false;
 
-  String get _storageKey =>
-      widget.videoFile?.path ?? widget.videoUri.toString();
+  /// Saves the watch progress every two minutes while the page is
+  /// open, so a crash or a swipe-away loses at most that much.
+  Timer? _autosave;
+
+  /// Position the history was told about last: the autosave tick
+  /// only writes when the progress actually moved.
+  var _lastRecordedMs = -1;
+
+  /// The live per-video settings: created from what the history saved,
+  /// mutated by the layers while the video plays and snapshotted into
+  /// the history when the page closes. The page owns it, so it stays
+  /// readable even after the layers are gone.
+  late final PlayerSettings _settings;
 
   @override
   void initState() {
@@ -45,11 +71,16 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       DeviceOrientation.portraitDown,
     ]);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    _settings = widget.settings?.copy() ?? PlayerSettings();
     _controller = widget.videoFile != null
         ? VideoPlayerController.file(widget.videoFile!)
         : VideoPlayerController.networkUrl(widget.videoUri!);
     WidgetsBinding.instance.addObserver(this);
     _initialization = _initialize();
+    _autosave = Timer.periodic(
+      const Duration(minutes: 2),
+      (_) => _recordHistory(onlyIfMoved: true),
+    );
     WakelockPlus.enable();
     log(widget.videoUri?.toString() ?? "null", name: "Player");
   }
@@ -71,7 +102,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       }
       // Remember the progress while it is still readable: the system can
       // kill the app in the background without disposing the page.
-      _saveWatchPosition();
       _recordHistory();
     } else if (state == AppLifecycleState.resumed && _pausedByLifecycle) {
       _pausedByLifecycle = false;
@@ -79,48 +109,39 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     }
   }
 
-  /// Remembers where the user stopped watching, so playback can resume.
-  ///
-  /// Called from dispose(): the position is read synchronously, the rest is
-  /// best effort and must never throw while the page is closing.
-  Future<void> _saveWatchPosition() async {
-    try {
-      final positionMs = _controller.value.position.inMilliseconds;
-      final durationMs = _controller.value.duration.inMilliseconds;
-      if (durationMs <= 0 || positionMs < 5000) return;
-
-      _prefs ??= await SharedPreferences.getInstance();
-      if (durationMs - positionMs < 10000) {
-        // Almost finished: forget the position so the next play starts over.
-        await _prefs!.remove(_storageKey);
-      } else {
-        await _prefs!.setInt(_storageKey, positionMs);
-      }
-    } catch (_) {
-      // Saving the position is best effort, failures are not fatal.
-    }
-  }
-
-  /// Seeks back to the saved position of a previous session, if any.
+  /// Seeks back to where the watch history says this video was left:
+  /// the entry under this video's source url is the one place the
+  /// progress lives, and it decides where playback continues — or
+  /// that the video starts over.
   Future<void> _resumeWatchPosition() async {
     try {
-      _prefs ??= await SharedPreferences.getInstance();
-      final savedMs = _prefs!.getInt(_storageKey);
-      if (savedMs == null || savedMs <= 0) return;
-
       final durationMs = _controller.value.duration.inMilliseconds;
-      // Do not resume close to the end, restart from the beginning instead.
-      if (durationMs <= 0 || savedMs >= durationMs - 10000) return;
+      if (durationMs <= 0) return;
 
-      await _controller.seekTo(Duration(milliseconds: savedMs));
+      WatchHistoryEntry? saved;
+      for (final entry in await WatchHistory.load()) {
+        if (entry.uri == _historyUri) {
+          saved = entry;
+          break;
+        }
+      }
+
+      final resumeMs = saved?.resumePositionMs(durationMs);
+      if (resumeMs == null) return;
+
+      await _controller.seekTo(Duration(milliseconds: resumeMs));
     } catch (_) {
       // Resuming is best effort, failures are not fatal.
     }
   }
 
-  /// Name shown in the watch history: the file name or the url.
+  /// Name shown in the watch history: the given name (a file's name
+  /// or one the user typed), else the file name, else the url's own
+  /// file name (`vacation.mp4`), else the title of the page the video
+  /// was found on, else the url itself.
   String get _title {
-    if (widget.videoTitle != null) return widget.videoTitle!;
+    final given = widget.videoTitle;
+    if (given != null && given.isNotEmpty) return given;
 
     final file = widget.videoFile;
     if (file != null) {
@@ -131,6 +152,15 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       }
       return path;
     }
+
+    // A url ending in a file name carries the video's own name.
+    final base = (widget.videoUri?.path ?? '').split('/').last;
+    if (base.contains('.')) return base;
+
+    // No name in the url: the page it was found on names it instead.
+    final page = widget.webPageTitle;
+    if (page != null && page.isNotEmpty) return page;
+
     return widget.videoUri.toString();
   }
 
@@ -141,15 +171,20 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   /// Remembers this video in the watch history with the current position.
   ///
-  /// Called while the position is still readable, best effort like
-  /// [_saveWatchPosition]: it must never throw while the page is closing.
-  Future<void> _recordHistory() async {
+  /// The single save path: the two-minute autosave tick, the lifecycle
+  /// pause and dispose all come through here. With [onlyIfMoved] the
+  /// tick skips a video whose progress hasn't changed since the last
+  /// write (a paused player has nothing new to tell). Called while the
+  /// position is still readable, best effort: it must never throw
+  /// while the page is closing.
+  Future<void> _recordHistory({bool onlyIfMoved = false}) async {
     try {
       final durationMs = _controller.value.duration.inMilliseconds;
       final positionMs = _controller.value.position.inMilliseconds;
       // Require a second of playback so a video that was only opened
       // without being watched doesn't fill the history.
       if (durationMs <= 0 || positionMs < 1000) return;
+      if (onlyIfMoved && positionMs == _lastRecordedMs) return;
 
       await WatchHistory.record(
         WatchHistoryEntry(
@@ -158,8 +193,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           durationMs: durationMs,
           positionMs: positionMs,
           watchedAt: DateTime.now(),
+          webPageUrl: widget.webPageUrl,
+          webPageTitle: widget.webPageTitle,
+          settings: _settings.copy(),
         ),
       );
+      _lastRecordedMs = positionMs;
     } catch (_) {
       // History is best effort, failures are not fatal.
     }
@@ -172,6 +211,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _autosave?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     SystemChrome.setPreferredOrientations(const [
       DeviceOrientation.landscapeRight,
@@ -183,7 +223,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       SystemUiMode.manual,
       overlays: SystemUiOverlay.values,
     );
-    _saveWatchPosition();
     _recordHistory();
     _controller.dispose();
     WakelockPlus.disable();
@@ -217,7 +256,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
             );
           }
 
-          return _VideoLayers(controller: _controller);
+          return _VideoLayers(controller: _controller, settings: _settings);
         },
       ),
     );
@@ -263,9 +302,13 @@ class _PlaybackError extends StatelessWidget {
 }
 
 class _VideoLayers extends StatefulWidget {
-  const _VideoLayers({required this.controller});
+  const _VideoLayers({required this.controller, required this.settings});
 
   final VideoPlayerController controller;
+
+  /// The page's live settings: restored on entry, written back on
+  /// every change so the watch history can record them later.
+  final PlayerSettings settings;
 
   @override
   State<_VideoLayers> createState() => _VideoLayersState();
@@ -300,10 +343,12 @@ class _VideoLayersState extends State<_VideoLayers> {
 
   /// Gesture mode: classic "movie mode" (tap zones) or "normal mode"
   /// (tap toggles the controls, a centered button plays/pauses).
-  /// Chosen per video: every video starts in movie mode.
+  /// Restored from the saved settings, else every video starts in
+  /// movie mode.
   bool _movieMode = true;
 
-  /// Video zoom (1 = fitted) and pan offset, adjusted by pinch and drag.
+  /// Video zoom (1 = fitted) and pan offset, adjusted by pinch and drag;
+  /// restored from the saved settings when the video played before.
   double _zoom = 1;
   Offset _pan = Offset.zero;
 
@@ -332,6 +377,17 @@ class _VideoLayersState extends State<_VideoLayers> {
     _loading = ValueNotifier(_controller.value.isBuffering);
     _playPause = ValueNotifier(_controller.value.isPlaying);
     _controller.addListener(_onControllerUpdate);
+
+    // Restore what the last session of this video left behind.
+    final saved = widget.settings;
+    _movieMode = saved.movieMode;
+    _zoom = saved.zoom;
+    _pan = Offset(saved.panX, saved.panY);
+    _speedBeforeHold = saved.speed;
+    if ((saved.speed - 1).abs() > 0.001) {
+      _controller.setPlaybackSpeed(saved.speed);
+    }
+
     _controller.play();
   }
 
@@ -359,6 +415,19 @@ class _VideoLayersState extends State<_VideoLayers> {
 
   void _showControls() {
     setState(() => _showOverlay = true);
+  }
+
+  /// Mirrors the current settings into the page's holder, so the watch
+  /// history records them when the page closes. [speed] is passed
+  /// explicitly right after a change the controller may not have
+  /// applied yet.
+  void _syncSettings({double? speed}) {
+    widget.settings
+      ..speed = speed ?? _controller.value.playbackSpeed
+      ..movieMode = _movieMode
+      ..zoom = _zoom
+      ..panX = _pan.dx
+      ..panY = _pan.dy;
   }
 
   void _hideControls() {
@@ -398,6 +467,7 @@ class _VideoLayersState extends State<_VideoLayers> {
     }
 
     await _controller.setPlaybackSpeed(next);
+    _syncSettings(speed: next);
     if (mounted) setState(() {});
   }
 
@@ -406,6 +476,7 @@ class _VideoLayersState extends State<_VideoLayers> {
     _holdingSpeed = true;
     _speedBeforeHold = _controller.value.playbackSpeed;
     await _controller.setPlaybackSpeed(2);
+    _syncSettings(speed: 2);
     if (mounted) setState(() {});
   }
 
@@ -427,6 +498,7 @@ class _VideoLayersState extends State<_VideoLayers> {
     if (!_holdingSpeed) return;
     _holdingSpeed = false;
     await _controller.setPlaybackSpeed(_speedBeforeHold);
+    _syncSettings(speed: _speedBeforeHold);
     if (mounted) setState(() {});
   }
 
@@ -438,6 +510,7 @@ class _VideoLayersState extends State<_VideoLayers> {
   /// Switches between movie mode and normal mode (per video only).
   void _switchMode() {
     setState(() => _movieMode = !_movieMode);
+    _syncSettings();
   }
 
   /// Two fingers are down: remember the distance and zoom to compare with.
@@ -469,6 +542,7 @@ class _VideoLayersState extends State<_VideoLayers> {
         _zoom = min(max(_pinchStartZoom * span / _pinchStartSpan, 1.0), 4.0);
         _pan = _clampPan(_pan);
       });
+      _syncSettings();
       return;
     }
 
@@ -477,6 +551,7 @@ class _VideoLayersState extends State<_VideoLayers> {
     if (_zoom > 1 && !_showOverlay) {
       _panMoved = true;
       setState(() => _pan = _clampPan(_pan + (event.position - previous)));
+      _syncSettings();
     }
   }
 

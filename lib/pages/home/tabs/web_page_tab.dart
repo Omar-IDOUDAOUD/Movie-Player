@@ -112,6 +112,8 @@ class WebPageTabState extends State<WebPageTab> {
   var _activeId = 0;
   var _nextTabId = 1;
 
+  bool _hideNextToasts = false ;
+
   final TextEditingController _addressController = TextEditingController();
   final FocusNode _addressFocus = FocusNode();
 
@@ -675,8 +677,9 @@ try {
 
   /// Plays [url] in the app's player after stopping the media of
   /// every open page — background tabs included, they can keep
-  /// playing under the player. History remembers the video under
-  /// the current page's title.
+  /// playing under the player. History remembers the video under its
+  /// own name (the url's file name) and keeps this page's url and
+  /// title as the page it came from.
   Future<void> _playVideo(String url) async {
     final uri = Uri.tryParse(url);
     if (uri == null) return;
@@ -690,7 +693,8 @@ try {
       MaterialPageRoute(
         builder: (_) => PlayerPage(
           videoUri: uri,
-          videoTitle: title.isNotEmpty ? title : null,
+          webPageUrl: _activeTab.url,
+          webPageTitle: title.isNotEmpty ? title : null,
         ),
       ),
     );
@@ -707,6 +711,7 @@ try {
 
   /// Hides the card; the video stays on the tab's list.
   void _dismissOffer() {
+    _hideNextToasts = true ;
     final tab = _activeTab;
     if (tab.offerUrl == null) return;
     setState(() => tab.offerUrl = null);
@@ -757,6 +762,7 @@ try {
     await DownloadManager.instance.start(
       url,
       pageTitle: title.isNotEmpty ? title : null,
+      pageUrl: _activeTab.url,
       quality: quality,
       nameHint: nameHint,
     );
@@ -1085,15 +1091,6 @@ try {
             ),
           ),
           IconButton(
-            onPressed: _toggleAdBlock,
-            icon: Icon(
-              _adBlockOn ? Icons.shield : Icons.shield_outlined,
-              size: 20,
-            ),
-            tooltip: 'Ad blocking',
-            visualDensity: VisualDensity.compact,
-          ),
-          IconButton(
             onPressed: _newTab,
             icon: const Icon(Icons.add_rounded),
             tooltip: 'New tab',
@@ -1298,14 +1295,16 @@ try {
         Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // Room for the top bar while it shows; it collapses as the
-            // bar slides away, so no page content is ever covered.
-            AnimatedContainer(
-              // duration: _barAnimDuration,
-              duration: Duration(microseconds: 0),
-              curve: Curves.easeOut,
-              // height: _barShown ? _topBarHeight : 0,
-              height: _topBarHeight,
+            Material(
+              color: Theme.of(context).colorScheme.surface,
+              elevation: 4,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _buildTabStrip(),
+                  _buildAddressBar(active),
+                ],
+              ),
             ),
             if (active.progress < 100)
               LinearProgressIndicator(
@@ -1322,35 +1321,11 @@ try {
             ),
           ],
         ),
-        // The bar itself floats on top and slides out of the way.
-        Positioned(
-          top: 0,
-          left: 0,
-          right: 0,
-          child: AnimatedSlide(
-            // offset: _barShown ? Offset.zero : const Offset(0, -1),
-            // duration: _barAnimDuration,
-            offset: Offset.zero,
-            duration: Duration(microseconds: 0),
-            curve: Curves.easeOut,
-            child: Material(
-              color: Theme.of(context).colorScheme.surface,
-              elevation: 4,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  _buildTabStrip(),
-                  _buildAddressBar(active),
-                ],
-              ),
-            ),
-          ),
-        ),
         // A video the page started loading: offered at the bottom of
         // the viewport until it is played, dismissed or the page
         // moves on. The offer belongs to its tab, so it is back when
         // the user returns.
-        if (active.offerUrl != null)
+        if (!_hideNextToasts && active.offerUrl != null)
           Positioned(
             left: 12,
             right: 12,
