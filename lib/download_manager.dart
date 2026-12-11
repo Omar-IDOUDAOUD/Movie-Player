@@ -477,6 +477,12 @@ class DownloadManager {
   ///
   /// The same address that is already going comes back instead of
   /// starting a second copy of it.
+  ///
+  /// The saved file name is what the server calls the file, then
+  /// [pageTitle] when the address carries no name of its own, then
+  /// the address's host — a duplicate gains a ` (2)` suffix either
+  /// way. [nameHint] (a picked quality's already-built name) wins
+  /// over all of it.
   Future<DownloadEntry> start(
     String url, {
     String? pageTitle,
@@ -498,11 +504,18 @@ class DownloadManager {
       return known;
     }
 
+    // What the file is called, most meaningful first: what the
+    // server calls it, the title the video carries, then where it
+    // came from. A picked quality arrives already named.
+    final name = nameHint ??
+        _serverName(url, hls) ??
+        _titleName(pageTitle, hls) ??
+        _domainName(url, hls);
     final dirPath = _dirPath ?? '';
     final entry = DownloadEntry(
       id: '${DateTime.now().microsecondsSinceEpoch}-${_entries.length}',
       url: url,
-      fileName: _uniqueName(nameHint ?? _nameFor(url, hls)),
+      fileName: _uniqueName(name),
       dirPath: dirPath,
       pageTitle: pageTitle,
       pageUrl: pageUrl,
@@ -1628,12 +1641,21 @@ class DownloadManager {
     return path.endsWith('.m3u8') || path.contains('.m3u8/');
   }
 
-  /// The file name a download gets: the last thing in the address,
-  /// cleaned up, with a guessed extension when the address does not
-  /// carry one (signed CDN addresses often do not).
+  /// The file name a download gets from its address alone: the
+  /// last thing in the address, cleaned up, with a guessed
+  /// extension when the address does not carry one (signed CDN
+  /// addresses often do not), or `video.mp4` when it carries no
+  /// name at all.
   static String nameFor(String url, {bool hls = false}) => _nameFor(url, hls);
 
-  static String _nameFor(String url, bool hls) {
+  static String _nameFor(String url, bool hls) =>
+      _serverName(url, hls) ?? _withExtension('video', hls);
+
+  /// What the server calls the file: the last thing in the
+  /// address, cleaned up and given an extension the player will
+  /// recognise. Null when the address carries no name of its own
+  /// — `https://cdn.example.com/` names nothing.
+  static String? _serverName(String url, bool hls) {
     final uri = Uri.tryParse(url);
     var name = '';
     if (uri != null) {
@@ -1650,17 +1672,46 @@ class DownloadManager {
       }
     }
     name = name.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_').trim();
-    if (name.isEmpty || name == '.' || name == '..') name = 'video';
+    if (name.isEmpty || name == '.' || name == '..') return null;
+    return _withExtension(name, hls);
+  }
+
+  /// The extension a name still needs: `.m3u8` and `.mpd` stand
+  /// for what they actually save as, and a name with no dot at
+  /// all gets a guessed one so the player recognises the file.
+  static String _withExtension(String name, bool hls) {
     if (hls && name.toLowerCase().endsWith('.m3u8')) {
       // The playlist is not what gets saved: its segments are.
-      name = '${name.substring(0, name.length - 5)}.ts';
-    } else if (name.toLowerCase().endsWith('.mpd')) {
-      // Nor is the manifest: the chosen representation is.
-      name = '${name.substring(0, name.length - 4)}.mp4';
-    } else if (!name.contains('.')) {
-      name = '$name.${hls ? 'ts' : 'mp4'}';
+      return '${name.substring(0, name.length - 5)}.ts';
     }
+    if (name.toLowerCase().endsWith('.mpd')) {
+      // Nor is the manifest: the chosen representation is.
+      return '${name.substring(0, name.length - 4)}.mp4';
+    }
+    if (!name.contains('.')) return '$name.${hls ? 'ts' : 'mp4'}';
     return name;
+  }
+
+  /// The title a download is saved under when its address carries
+  /// no name of its own: the page (or the user) already gave the
+  /// video a title, so that is what the file is called. Null when
+  /// there is no title either.
+  static String? _titleName(String? title, bool hls) {
+    if (title == null) return null;
+    final name = title.replaceAll(RegExp(r'[\\/:*?"<>|\x00-\x1f]'), '_').trim();
+    if (name.isEmpty) return null;
+    final hasExtension = RegExp(r'\.[A-Za-z0-9]{1,5}$').hasMatch(name);
+    return hasExtension ? name : '$name.${hls ? 'ts' : 'mp4'}';
+  }
+
+  /// Last resort: where the file came from, so two nameless
+  /// downloads from one host still read apart —
+  /// `cdn.example.com video.mp4`.
+  static String _domainName(String url, bool hls) {
+    final host = (Uri.tryParse(url)?.host ?? '')
+        .replaceAll(RegExp(r'[\\/:*?"<>|:]'), '_');
+    final fallback = _withExtension('video', hls);
+    return host.isEmpty ? fallback : '$host $fallback';
   }
 
   /// Keeps two downloads of the same name from writing over each

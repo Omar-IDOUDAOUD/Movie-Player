@@ -1,69 +1,41 @@
 import 'package:flutter/material.dart';
-import 'package:movie_player/download_manager.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:movie_player/pages/player/player_page.dart';
 import 'package:movie_player/pages/home/tabs/tab_body.dart';
 import 'package:movie_player/link_parser.dart';
-import 'package:movie_player/quality_picker.dart';
+import 'package:movie_player/state/app_providers.dart';
 
 /// The "Network" tab: play a video url directly.
-class NetworkTab extends StatefulWidget {
+///
+/// The two fields are backed by [networkUrlProvider] and
+/// [networkTitleProvider]: this tab is built again on every visit,
+/// so without them a typed address would be gone as soon as the user
+/// looked at another tab.
+class NetworkTab extends ConsumerStatefulWidget {
   const NetworkTab({super.key});
 
   @override
-  State<NetworkTab> createState() => _NetworkTabState();
+  ConsumerState<NetworkTab> createState() => _NetworkTabState();
 }
 
-class _NetworkTabState extends State<NetworkTab> {
-  final TextEditingController _urlController = TextEditingController(
-      text:
-          "https://vroba-store4-ikj.cdnz.quest/hls2/02/00107/afc36qbhk8yg_,l,n,.urlset/master.m3u8?t=CDv57UXPDWeLn5X4ewZZ-fLm8vP-Hsj6AEHjfWwA5YI&s=1795439800&e=43200&v=207120&i=0.3&sp=0");
-  final TextEditingController _titleController = TextEditingController();
+class _NetworkTabState extends ConsumerState<NetworkTab> {
+  late final TextEditingController _urlController;
+  late final TextEditingController _titleController;
   bool _inputError = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _urlController = TextEditingController(text: ref.read(networkUrlProvider));
+    _titleController =
+        TextEditingController(text: ref.read(networkTitleProvider));
+  }
 
   @override
   void dispose() {
     _urlController.dispose();
     _titleController.dispose();
     super.dispose();
-  }
-
-  Future<void> _download() async {
-    final url = _urlController.text.trim();
-    if (url.isEmpty) return;
-
-    // A stream address asks which quality first; everything else
-    // starts straight away.
-    DownloadInspection inspection;
-    try {
-      inspection = await DownloadManager.instance.inspect(url);
-    } catch (_) {
-      inspection = DownloadInspection(
-        url: url,
-        options: const [],
-        fileName: DownloadManager.nameFor(url),
-      );
-    }
-    if (!mounted) return;
-
-    var target = inspection.url;
-    String? quality;
-    String? nameHint;
-    if (inspection.options.isNotEmpty) {
-      final picked = await pickDownloadQuality(context, inspection);
-      if (picked == null || !mounted) return;
-      target = picked.url;
-      quality = picked.quality;
-      nameHint = qualityFileName(inspection.fileName, picked);
-    }
-
-    final x = await DownloadManager.instance.start(
-      target,
-      quality: quality,
-      nameHint: nameHint,
-    );
-    if (x.status == DownloadStatus.paused) {
-      DownloadManager.instance.resume(x.id);
-    }
   }
 
   void _submit() {
@@ -97,6 +69,8 @@ class _NetworkTabState extends State<NetworkTab> {
           controller: _titleController,
           keyboardType: TextInputType.name,
           textInputAction: TextInputAction.next,
+          onChanged: (value) =>
+              ref.read(networkTitleProvider.notifier).state = value,
           decoration: const InputDecoration(
             hintText: 'Video Title (Optional)',
             border: OutlineInputBorder(),
@@ -115,7 +89,8 @@ class _NetworkTabState extends State<NetworkTab> {
                 controller: _urlController,
                 keyboardType: TextInputType.url,
                 textInputAction: TextInputAction.go,
-                onChanged: (_) {
+                onChanged: (value) {
+                  ref.read(networkUrlProvider.notifier).state = value;
                   if (_inputError) {
                     setState(() => _inputError = false);
                   }
@@ -134,11 +109,11 @@ class _NetworkTabState extends State<NetworkTab> {
               icon: const Icon(Icons.play_arrow_rounded),
               tooltip: 'Play',
             ),
-            IconButton(
-              onPressed: _download,
-              icon: const Icon(Icons.download_rounded),
-              tooltip: 'Download',
-            ),
+            // IconButton(
+            //   onPressed: _download,
+            //   icon: const Icon(Icons.download_rounded),
+            //   tooltip: 'Download',
+            // ),
           ],
         ),
       ],

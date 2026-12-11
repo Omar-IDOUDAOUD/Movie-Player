@@ -2,8 +2,13 @@ import 'dart:developer';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter/services.dart';
 import 'package:movie_player/download_manager.dart';
+import 'package:movie_player/link_parser.dart';
 import 'package:movie_player/pages/player/player_page.dart';
+import 'package:movie_player/quality_picker.dart';
+import 'package:movie_player/state/downloads_provider.dart';
 import 'package:movie_player/video_requests.dart';
 
 /// The "Downloads" tab: every file the downloader is fetching.
@@ -20,16 +25,18 @@ import 'package:movie_player/video_requests.dart';
 /// is fetching, how much of it is on disk, and whether it is
 /// waiting, going or retrying.
 ///
-/// The list comes straight from [DownloadManager], which persists it
-/// across restarts.
-class DownloadsTab extends StatefulWidget {
+/// The list itself lives in [downloadsProvider], which follows
+/// [DownloadManager] — the engine persists it across restarts — so
+/// the tab only has to watch it instead of holding a subscription
+/// of its own.
+class DownloadsTab extends ConsumerStatefulWidget {
   const DownloadsTab({super.key});
 
   @override
-  State<DownloadsTab> createState() => _DownloadsTabState();
+  ConsumerState<DownloadsTab> createState() => _DownloadsTabState();
 }
 
-class _DownloadsTabState extends State<DownloadsTab> {
+class _DownloadsTabState extends ConsumerState<DownloadsTab> {
   /// Rows whose details are open. Several can be open at once, so
   /// two downloads can be watched side by side.
   final Set<String> _open = {};
@@ -239,6 +246,8 @@ class _DownloadsTabState extends State<DownloadsTab> {
     final speed = _speed(entry.speed);
     final threads = entry.pieces.length;
     final going = entry.pieces.where((p) => p.active).length;
+    final done = entry.pieces.where((p) => p.done).length;
+    final waiting = entry.pieces.where((p) => !p.done && !p.active).length;
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
@@ -274,7 +283,21 @@ class _DownloadsTabState extends State<DownloadsTab> {
               ),
             ),
             const SizedBox(height: 4),
-            for (final piece in entry.pieces) _piece(context, piece),
+            // Only the threads fetching right now get a line of
+            // their own: a stream can be thousands of segments
+            // long and listing every one makes the tab crawl.
+            // What is left over is a count instead.
+            for (final piece in entry.pieces.where((p) => p.active))
+              _piece(context, piece),
+            if (done + waiting > 0)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  '$done done, $waiting waiting',
+                  style: theme.textTheme.bodySmall
+                      ?.copyWith(color: theme.colorScheme.outline),
+                ),
+              ),
           ],
         ],
       ),
@@ -364,30 +387,218 @@ class _DownloadsTabState extends State<DownloadsTab> {
 
   @override
   Widget build(BuildContext context) {
-    return StreamBuilder<List<DownloadEntry>>(
-      stream: DownloadManager.instance.updates,
-      initialData: DownloadManager.instance.entries,
-      builder: (context, snapshot) {
-        log(snapshot.data?.firstOrNull?.status.toString() ?? "",
-            name: "DownloadsTab");
-        final entries = snapshot.data ?? const <DownloadEntry>[];
-        if (entries.isEmpty) {
-          return const Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.download_rounded, size: 48, color: Colors.black38),
-                SizedBox(height: 12),
-                Text('No downloads yet'),
-              ],
-            ),
-          );
-        }
-        return ListView.builder(
-          itemCount: entries.length,
-          itemBuilder: (context, index) => _row(context, entries[index]),
+    // The provider's very first frame can still be on its way; the
+    // engine holds the same list, so the tab starts where it left
+    // off instead of flashing an empty state.
+    final entries =
+        ref.watch(downloadsProvider).value ?? DownloadManager.instance.entries;
+    log(entries.firstOrNull?.status.toString() ?? "", name: "DownloadsTab");
+
+    return Column(
+      children: [
+        // Where a download is started by hand; everything the
+        // browser finds lands in the list below it as well.
+        const _NewDownload(),
+        Expanded(
+          child: entries.isEmpty
+              ? const Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.download_rounded,
+                        size: 48,
+                        color: Colors.black38,
+                      ),
+                      SizedBox(height: 12),
+                      Text('No downloads yet'),
+                    ],
+                  ),
+                )
+              : ListView.builder(
+                  itemCount: entries.length,
+                  itemBuilder: (context, index) =>
+                      _row(context, entries[index]),
+                ),
+        ),
+      ],
+    );
+  }
+}
+
+/// The "New Download" block at the top of the Downloads tab: an
+/// address and a button, and the file joins the list right below.
+///
+/// The field starts with whatever link the clipboard holds, so the
+/// usual flow — copy a video address in the browser, come here — is
+/// a single tap on Download.
+class _NewDownload extends StatefulWidget {
+  const _NewDownload();
+
+  @override
+  State<_NewDownload> createState() => _NewDownloadState();
+}
+
+class _NewDownloadState extends State<_NewDownload> {
+  final _urlController = TextEditingController();
+
+  /// Shown under the field while the address is refused, cleared by
+  /// the next keystroke.
+  var _inputError = false;
+
+  /// True from the tap until the download is queued, so the button
+  /// cannot start the same file twice while a manifest is being read.
+  var _starting = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _fillFromClipboard();
+    _focusNode = FocusNode();
+  }
+
+  @override
+  void dispose() {
+    _urlController.dispose();
+    _focusNode.dispose();
+    super.dispose();
+  }
+
+  /// Puts the link on the clipboard into the field, so the tab opens
+  /// ready to download whatever was just copied.
+  ///
+  /// Only a link is taken — text that is not an address would only
+  /// produce an error — and only while the field is still empty, so
+  /// a slow read never overwrites something typed in the meantime.
+  Future<void> _fillFromClipboard() async {
+    String? text;
+    try {
+      text = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+    } catch (_) {
+      // No clipboard access: the field simply stays as it is.
+      return;
+    }
+    if (!mounted || text == null || _urlController.text.isNotEmpty) return;
+
+    final link = parseSharedLink(text);
+    if (link == null) return;
+    setState(() => _urlController.text = link.toString());
+  }
+
+  /// Queues what the field holds. An address that offers several
+  /// qualities asks which one first; everything else starts straight
+  /// away — the same route the Network tab's download button takes.
+  Future<void> _download() async {
+    final url = _urlController.text.trim();
+    if (parseVideoUri(url) == null) {
+      setState(() => _inputError = true);
+      return;
+    }
+
+    setState(() {
+      _inputError = false;
+      _starting = true;
+    });
+
+    try {
+      DownloadInspection inspection;
+      try {
+        inspection = await DownloadManager.instance.inspect(url);
+      } catch (_) {
+        // The manifest could not be read: taking the address as it
+        // is still gets the user a file.
+        inspection = DownloadInspection(
+          url: url,
+          options: const [],
+          fileName: DownloadManager.nameFor(url),
         );
-      },
+      }
+      if (!mounted) return;
+
+      var target = inspection.url;
+      String? quality;
+      String? nameHint;
+      if (inspection.options.isNotEmpty) {
+        final picked = await pickDownloadQuality(context, inspection);
+        if (picked == null || !mounted) return;
+        target = picked.url;
+        quality = picked.quality;
+        nameHint = qualityFileName(inspection.fileName, picked);
+      }
+
+      final entry = await DownloadManager.instance.start(
+        target,
+        quality: quality,
+        nameHint: nameHint,
+      );
+      // The same address is never queued twice: starting one that is
+      // already there hands back its entry, paused — carry on from
+      // where it stopped.
+      if (entry.status == DownloadStatus.paused) {
+        DownloadManager.instance.resume(entry.id);
+      }
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(content: Text('Could not start that download')),
+        );
+    } finally {
+      if (mounted) setState(() => _starting = false);
+    }
+  }
+
+  late FocusNode _focusNode;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('New Download', style: theme.textTheme.titleSmall),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  focusNode: _focusNode,
+                  onTapOutside: (event) => _focusNode.unfocus(),
+                  controller: _urlController,
+                  keyboardType: TextInputType.url,
+                  textInputAction: TextInputAction.go,
+                  onChanged: (_) {
+                    if (_inputError) setState(() => _inputError = false);
+                  },
+                  onSubmitted: (_) => _download(),
+                  decoration: InputDecoration(
+                    hintText: 'Video address',
+                    errorText: _inputError ? 'Enter a valid video url' : null,
+                    isDense: true,
+                    border: const OutlineInputBorder(),
+                    focusedBorder: const OutlineInputBorder(),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton.icon(
+                onPressed: _starting ? null : _download,
+                icon: _starting
+                    ? const SizedBox.square(
+                        dimension: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.download_rounded),
+                label: const Text('Download'),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }

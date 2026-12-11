@@ -6,6 +6,10 @@ import 'dart:io';
 import 'package:dir_picker/dir_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+// In riverpod v3 the [Override] type lives in misc.dart, not the main
+// library — needed for pumpApp's overrides parameter.
+import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -15,8 +19,12 @@ import 'package:movie_player/folder_repo.dart';
 import 'package:movie_player/pages/player/player_page.dart';
 import 'package:movie_player/pages/folder_videos/folder_videos_page.dart';
 import 'package:movie_player/pages/home/home_page.dart';
+import 'package:movie_player/pages/home/tabs/folder_tab.dart';
+import 'package:movie_player/pages/home/tabs/history_tab.dart';
 import 'package:movie_player/pages/home/tabs/web_page_tab.dart';
 import 'package:movie_player/link_parser.dart';
+import 'package:movie_player/state/saved_folders_provider.dart';
+import 'package:movie_player/state/watch_history_provider.dart';
 import 'package:movie_player/watch_history.dart';
 import 'package:movie_player/video_requests.dart';
 
@@ -62,9 +70,35 @@ void main() {
     downloadDirs.clear();
   });
 
+  /// Pumps the whole app under a fresh [ProviderScope], so every test
+  /// gets its own riverpod container (and [overrides] can swap any
+  /// provider out).
+  Future<void> pumpApp(
+    WidgetTester tester, {
+    List<Override> overrides = const [],
+  }) {
+    return tester.pumpWidget(
+      ProviderScope(
+        overrides: overrides,
+        child: const MoviePlayer(),
+      ),
+    );
+  }
+
+  /// Pumps a single page under the [ProviderScope] the whole app
+  /// runs in, for the tests that only need that one page: anything
+  /// the page pushes (the player) is a riverpod consumer too.
+  Future<void> pumpPage(WidgetTester tester, Widget page) {
+    return tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(home: page),
+      ),
+    );
+  }
+
   testWidgets('landing page shows the tabs and the folder button',
       (WidgetTester tester) async {
-    await tester.pumpWidget(const MoviePlayer());
+    await pumpApp(tester);
 
     expect(find.text('MPlayer'), findsOneWidget);
     expect(find.byType(NavigationBar), findsOneWidget);
@@ -103,7 +137,7 @@ void main() {
 
   testWidgets('empty url shows an error instead of opening the player',
       (WidgetTester tester) async {
-    await tester.pumpWidget(const MoviePlayer());
+    await pumpApp(tester);
     await openTab(tester, 'Network');
 
     // The field starts with an address of its own; an empty one
@@ -118,7 +152,7 @@ void main() {
 
   testWidgets('malformed url shows an error instead of opening the player',
       (WidgetTester tester) async {
-    await tester.pumpWidget(const MoviePlayer());
+    await pumpApp(tester);
     await openTab(tester, 'Network');
 
     await tester.enterText(videoUrlField(), 'not a url');
@@ -131,7 +165,7 @@ void main() {
 
   testWidgets('the error clears while typing a new url',
       (WidgetTester tester) async {
-    await tester.pumpWidget(const MoviePlayer());
+    await pumpApp(tester);
     await openTab(tester, 'Network');
 
     await tester.enterText(videoUrlField(), '');
@@ -145,7 +179,7 @@ void main() {
   });
 
   testWidgets('a valid url opens the player page', (WidgetTester tester) async {
-    await tester.pumpWidget(const MoviePlayer());
+    await pumpApp(tester);
     await openTab(tester, 'Network');
 
     // A missing scheme is completed with https://
@@ -161,11 +195,10 @@ void main() {
 
   testWidgets('folder page lists the entries it was given',
       (WidgetTester tester) async {
-    await tester.pumpWidget(
-      MaterialApp(
-        home: SelectedFolderVideosPage(
-          entries: [makeEntry('first.mp4'), makeEntry('second.mkv')],
-        ),
+    await pumpPage(
+      tester,
+      SelectedFolderVideosPage(
+        entries: [makeEntry('first.mp4'), makeEntry('second.mkv')],
       ),
     );
 
@@ -176,10 +209,9 @@ void main() {
 
   testWidgets('tapping an entry opens the player for it',
       (WidgetTester tester) async {
-    await tester.pumpWidget(
-      MaterialApp(
-        home: SelectedFolderVideosPage(entries: [makeEntry('movie.mp4')]),
-      ),
+    await pumpPage(
+      tester,
+      SelectedFolderVideosPage(entries: [makeEntry('movie.mp4')]),
     );
 
     await tester.tap(find.text('movie.mp4'));
@@ -191,11 +223,7 @@ void main() {
 
   testWidgets('folder page shows an empty state when there are no videos',
       (WidgetTester tester) async {
-    await tester.pumpWidget(
-      const MaterialApp(
-        home: SelectedFolderVideosPage(entries: []),
-      ),
-    );
+    await pumpPage(tester, const SelectedFolderVideosPage(entries: []));
 
     expect(find.byType(ListTile), findsNothing);
     expect(find.text('No videos found in this folder'), findsOneWidget);
@@ -341,7 +369,7 @@ void main() {
       ]),
     });
 
-    await tester.pumpWidget(const MoviePlayer());
+    await pumpApp(tester);
     await tester.pumpAndSettle();
 
     expect(find.text('Picked folders'), findsOneWidget);
@@ -358,7 +386,7 @@ void main() {
       ]),
     });
 
-    await tester.pumpWidget(const MoviePlayer());
+    await pumpApp(tester);
     await tester.pumpAndSettle();
 
     await tester.tap(find.text('Gone'));
@@ -373,11 +401,34 @@ void main() {
     expect(find.byType(SnackBar), findsNothing);
   });
 
+  testWidgets('a folder remembered while the tab is open shows up',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+
+    await pumpApp(tester);
+    await tester.pumpAndSettle();
+    expect(find.text('Picked folders'), findsNothing);
+
+    // A pick writes through the provider, and the tab watching it
+    // picks the new folder up without being told to reload.
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(FolderTab)),
+      listen: false,
+    );
+    await container
+        .read(savedFoldersProvider.notifier)
+        .remember(const SavedFolder(token: 'file:///films', name: 'Films'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Picked folders'), findsOneWidget);
+    expect(find.widgetWithText(OutlinedButton, 'Films'), findsOneWidget);
+  });
+
   testWidgets('the history tab shows the watch history',
       (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
 
-    await tester.pumpWidget(const MoviePlayer());
+    await pumpApp(tester);
     await openTab(tester, 'History');
     await tester.pumpAndSettle();
 
@@ -398,7 +449,7 @@ void main() {
       ]),
     });
 
-    await tester.pumpWidget(const MoviePlayer());
+    await pumpApp(tester);
     await openTab(tester, 'History');
     await tester.pumpAndSettle();
 
@@ -428,12 +479,37 @@ void main() {
       ]),
     });
 
-    await tester.pumpWidget(const MoviePlayer());
+    await pumpApp(tester);
     await openTab(tester, 'History');
     await tester.pumpAndSettle();
 
     expect(find.text('vacation.mp4'), findsOneWidget);
     expect(find.text('via Summer trip'), findsOneWidget);
+  });
+
+  testWidgets('a watch recorded while the history tab is open shows up',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+
+    await pumpApp(tester);
+    await openTab(tester, 'History');
+    await tester.pumpAndSettle();
+    expect(find.text('No watch history yet'), findsOneWidget);
+
+    // The player records through the same provider, so the newest
+    // watch appears here with no reload of the tab.
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(HistoryTab)),
+      listen: false,
+    );
+    await container
+        .read(watchHistoryProvider.notifier)
+        .record(makeHistoryEntry('file:///v/new.mp4'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('No watch history yet'), findsNothing);
+    expect(find.text('new.mp4'), findsOneWidget);
+    expect(find.text('0:01:00 • last at 0:00:01'), findsOneWidget);
   });
 
   testWidgets('tapping a history entry opens the player for it',
@@ -450,7 +526,7 @@ void main() {
       ]),
     });
 
-    await tester.pumpWidget(const MoviePlayer());
+    await pumpApp(tester);
     await openTab(tester, 'History');
     await tester.pumpAndSettle();
 
@@ -470,7 +546,7 @@ void main() {
     Map<String, Object> prefs = const {},
   }) async {
     SharedPreferences.setMockInitialValues(prefs);
-    await tester.pumpWidget(const MoviePlayer());
+    await pumpApp(tester);
     await tester.pumpAndSettle();
     await openTab(tester, 'Web page');
     await tester.pumpAndSettle();
@@ -547,6 +623,65 @@ void main() {
     await tester.pump();
     expect(find.byKey(const ValueKey('browser-tab-1')), findsNothing);
     expect(find.byKey(const ValueKey('browser-tab-0')), findsOneWidget);
+  });
+
+  testWidgets('switching landing tabs away and back leaves the browser alone',
+      (WidgetTester tester) async {
+    await openBrowser(tester);
+
+    // Two pages open, the newest one in front...
+    await tester.tap(find.byTooltip('New tab'));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('browser-tab-1')), findsOneWidget);
+
+    // ...an address left in the field, and an offer up on the page
+    // in front — which is the newest one, so it belongs to it alone.
+    await tester.enterText(pageUrlField(), 'example.com/watch');
+    await tester.pump();
+    browserState(tester).debugShowVideoOffer('https://cdn.example.com/a.mp4');
+    await tester.pump();
+    expect(find.byKey(const ValueKey('video-offer-toast')), findsOneWidget);
+
+    // Another tab of the landing page takes the screen.
+    await openTab(tester, 'Downloads');
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+      3,
+    );
+    // The browser is off stage, not torn down: its pages are still
+    // in the tree, they simply are not showing.
+    expect(find.byKey(const ValueKey('browser-tab-1')), findsNothing);
+    expect(
+      find.byKey(const ValueKey('browser-tab-1'), skipOffstage: false),
+      findsOneWidget,
+    );
+
+    // Back on the browser tab: both pages are still open, the newest
+    // one is still the one in front with its offer, and the address
+    // is still in the field.
+    await openTab(tester, 'Web page');
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+      2,
+    );
+    expect(find.byKey(const ValueKey('browser-tab-0')), findsOneWidget);
+    expect(find.byKey(const ValueKey('browser-tab-1')), findsOneWidget);
+    expect(find.byKey(const ValueKey('video-offer-toast')), findsOneWidget);
+    expect(
+      tester.widget<TextField>(pageUrlField()).controller!.text,
+      'example.com/watch',
+    );
+
+    // The pages are still live: switching between them still moves
+    // the offer with the tab it was found on.
+    await tester.tap(find.byKey(const ValueKey('browser-tab-0')));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('video-offer-toast')), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('browser-tab-1')));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('video-offer-toast')), findsOneWidget);
   });
 
   testWidgets('ad blocking can be switched off and on',
@@ -733,7 +868,7 @@ void main() {
   testWidgets('back from another tab goes to the first tab',
       (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
-    await tester.pumpWidget(const MoviePlayer());
+    await pumpApp(tester);
     await tester.pumpAndSettle();
     await openTab(tester, 'Downloads');
     await tester.pumpAndSettle();
@@ -765,7 +900,7 @@ void main() {
   testWidgets('back on the first tab leaves the app',
       (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
-    await tester.pumpWidget(const MoviePlayer());
+    await pumpApp(tester);
     await tester.pumpAndSettle();
 
     final platform = <MethodCall>[];
@@ -1091,7 +1226,7 @@ void main() {
       'https://cdn.example.com/movies/the-thing.mp4',
       pageTitle: 'Some Show',
     );
-    await tester.pumpWidget(const MoviePlayer());
+    await pumpApp(tester);
     await openTab(tester, 'Downloads');
     await tester.pump();
 
@@ -1114,14 +1249,19 @@ void main() {
       findsOneWidget,
     );
 
-    // One line per thread: what it is fetching, how much of it it
-    // has, and whether it is done, going or waiting.
-    expect(find.text('#1'), findsOneWidget);
+    // Only the thread fetching right now gets a line of its own —
+    // a stream can be thousands of segments long — and what is
+    // finished or waiting is a count instead.
     expect(find.text('#2'), findsOneWidget);
-    expect(find.text('bytes=0-1048575'), findsOneWidget);
-    expect(find.text('1.0 MB / 1.0 MB'), findsOneWidget);
-    expect(find.text('Done'), findsOneWidget);
+    expect(find.text('bytes=1048576-2097151'), findsOneWidget);
+    expect(find.text('600 KB / 1.0 MB'), findsOneWidget);
     expect(find.text('Going'), findsOneWidget);
+    expect(find.text('1 done, 0 waiting'), findsOneWidget);
+
+    expect(find.text('#1'), findsNothing);
+    expect(find.text('Done'), findsNothing);
+    expect(find.text('bytes=0-1048575'), findsNothing);
+    expect(find.text('1.0 MB / 1.0 MB'), findsNothing);
 
     // Tapping it again folds the details away.
     await tester.tap(find.text('the-thing.mp4'));
@@ -1152,6 +1292,95 @@ void main() {
     await tester.pump();
     expect(find.text('the-thing.mp4'), findsNothing);
     expect(find.text('No downloads yet'), findsOneWidget);
+  });
+
+  testWidgets('the new download field starts with the clipboard link',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    // What copying in another app usually leaves behind: a sentence
+    // with a link somewhere inside it.
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async => call.method == 'Clipboard.getData'
+          ? <String, dynamic>{
+              'text': 'Watch https://cdn.example.com/film.mp4 !',
+            }
+          : null,
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+
+    await pumpApp(tester);
+    await openTab(tester, 'Downloads');
+    await tester.pumpAndSettle();
+
+    final field = tester.widget<TextField>(find.byType(TextField));
+    expect(field.controller!.text, 'https://cdn.example.com/film.mp4');
+  });
+
+  testWidgets('the new download field starts a download from its address',
+      (WidgetTester tester) async {
+    DownloadManager.install(
+      DownloadManager(
+        directory: downloadDirs.last,
+        runner: (entry) async {},
+        inspector: (url) async => DownloadInspection(
+          url: url,
+          fileName: 'clip.mp4',
+          options: const [],
+        ),
+      ),
+    );
+    await pumpApp(tester);
+    await openTab(tester, 'Downloads');
+    await tester.pump();
+
+    await tester.enterText(
+      find.byType(TextField),
+      'https://cdn.example.com/clip.mp4',
+    );
+    await tester.tap(find.text('Download'));
+    await tester.pumpAndSettle();
+
+    expect(DownloadManager.instance.entries, hasLength(1));
+    expect(DownloadManager.instance.entries.single.fileName, 'clip.mp4');
+  });
+
+  testWidgets('an address that is not a url is refused, not downloaded',
+      (WidgetTester tester) async {
+    await pumpApp(tester);
+    await openTab(tester, 'Downloads');
+    await tester.pump();
+
+    await tester.enterText(find.byType(TextField), 'not a url');
+    await tester.tap(find.text('Download'));
+    await tester.pump();
+
+    expect(find.text('Enter a valid video url'), findsOneWidget);
+    expect(DownloadManager.instance.entries, isEmpty);
+  });
+
+  // ------------------------------------------------------------- network
+
+  testWidgets('a typed url is still there when the network tab comes back',
+      (WidgetTester tester) async {
+    await pumpApp(tester);
+    await openTab(tester, 'Network');
+
+    await tester.enterText(videoUrlField(), 'https://example.com/mine.mp4');
+    await tester.pump();
+
+    await openTab(tester, 'Folder');
+    await tester.pump();
+    await openTab(tester, 'Network');
+    await tester.pump();
+
+    expect(
+      tester.widget<TextField>(videoUrlField()).controller!.text,
+      'https://example.com/mine.mp4',
+    );
   });
 
   // ------------------------------------------------------ shared into app
@@ -1202,7 +1431,7 @@ void main() {
 
   testWidgets('a shared video link opens the player',
       (WidgetTester tester) async {
-    await tester.pumpWidget(const MoviePlayer());
+    await pumpApp(tester);
     await tester.pumpAndSettle();
 
     await shareLink(tester, 'https://cdn.example.com/movie.mp4');
@@ -1213,7 +1442,7 @@ void main() {
 
   testWidgets('a shared web page link is ignored for now',
       (WidgetTester tester) async {
-    await tester.pumpWidget(const MoviePlayer());
+    await pumpApp(tester);
     await tester.pumpAndSettle();
 
     await shareLink(tester, 'https://example.com/episode/1');

@@ -2,39 +2,37 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:movie_player/download_manager.dart';
 import 'package:movie_player/pages/home/home_page.dart';
 import 'package:movie_player/pages/player/player_page.dart';
 import 'package:movie_player/link_parser.dart';
+import 'package:movie_player/state/app_providers.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(const MoviePlayer());
+  // Every provider in the app hangs off this scope; tests pump their
+  // own with overrides (see pumpApp in widget_test.dart).
+  runApp(const ProviderScope(child: MoviePlayer()));
 }
 
 /// Where Android sends the links shared into (or opened with) the app.
 const sharedLinkChannel = MethodChannel('movie_player/shared_link');
 
-class MoviePlayer extends StatefulWidget {
+class MoviePlayer extends ConsumerStatefulWidget {
   const MoviePlayer({super.key});
 
   @override
-  State<MoviePlayer> createState() => _MoviePlayerState();
+  ConsumerState<MoviePlayer> createState() => _MoviePlayerState();
 }
 
-class _MoviePlayerState extends State<MoviePlayer> {
-  static const _themeModeKey = 'theme_mode';
-
+class _MoviePlayerState extends ConsumerState<MoviePlayer> {
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
-
-  ThemeMode _themeMode = ThemeMode.system;
 
   @override
   void initState() {
     super.initState();
-    _loadThemeMode();
     _receiveSharedLinks();
     _prepareDownloads();
   }
@@ -59,37 +57,6 @@ class _MoviePlayerState extends State<MoviePlayer> {
     }
     if (dir == null) return;
     DownloadManager.install(DownloadManager(directory: dir));
-  }
-
-  Future<void> _loadThemeMode() async {
-    final prefs = await SharedPreferences.getInstance();
-    final saved = prefs.getString(_themeModeKey);
-    if (!mounted) return;
-
-    setState(() {
-      switch (saved) {
-        case 'light':
-          _themeMode = ThemeMode.light;
-          break;
-        case 'dark':
-          _themeMode = ThemeMode.dark;
-          break;
-        default:
-          _themeMode = ThemeMode.system;
-      }
-    });
-  }
-
-  Future<void> _toggleTheme() async {
-    final nextMode = switch (_themeMode) {
-      ThemeMode.system => ThemeMode.dark,
-      ThemeMode.light => ThemeMode.dark,
-      ThemeMode.dark => ThemeMode.light,
-    };
-
-    setState(() => _themeMode = nextMode);
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_themeModeKey, nextMode.name);
   }
 
   /// Listens for the links Android sends over [sharedLinkChannel]: the one
@@ -137,11 +104,13 @@ class _MoviePlayerState extends State<MoviePlayer> {
 
   @override
   Widget build(BuildContext context) {
+    final themeMode = ref.watch(themeModeProvider);
+
     return MaterialApp(
       title: 'MPlayer',
       debugShowCheckedModeBanner: false,
       navigatorKey: _navigatorKey,
-      themeMode: _themeMode,
+      themeMode: themeMode,
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(seedColor: Colors.deepPurple),
         useMaterial3: true,
@@ -153,9 +122,7 @@ class _MoviePlayerState extends State<MoviePlayer> {
         ),
         useMaterial3: true,
       ),
-      home: HomePage(
-        onToggleTheme: _toggleTheme,
-      ),
+      home: const HomePage(),
     );
   }
 }

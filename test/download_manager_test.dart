@@ -104,6 +104,37 @@ void main() {
         '720p.ts',
       );
     });
+
+    test('a nameless address falls back to the title, then the host', () async {
+      final manager = DownloadManager(directory: dir, runner: (entry) async {});
+      DownloadManager.install(manager);
+
+      // Nothing in the address to name the file with, so the title
+      // the video was found under becomes its name.
+      final titled = await manager.start(
+        'https://cdn.example.com/?v=1',
+        pageTitle: 'Some Show',
+      );
+      expect(titled.fileName, 'Some Show.mp4');
+
+      // No title either: where it came from keeps nameless
+      // downloads apart, a repeat gaining the usual suffix.
+      final bare = await manager.start('https://cdn.example.com/?v=2');
+      expect(bare.fileName, 'cdn.example.com video.mp4');
+      final again = await manager.start('https://cdn.example.com/?v=3');
+      expect(again.fileName, 'cdn.example.com video (2).mp4');
+    });
+
+    test('what the server calls the file comes before the title', () async {
+      final manager = DownloadManager(directory: dir, runner: (entry) async {});
+      DownloadManager.install(manager);
+
+      final entry = await manager.start(
+        'https://cdn.example.com/movies/the-thing.mp4',
+        pageTitle: 'Some Show',
+      );
+      expect(entry.fileName, 'the-thing.mp4');
+    });
   });
 
   group('segmented fetching', () {

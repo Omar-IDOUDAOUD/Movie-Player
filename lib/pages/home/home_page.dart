@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:movie_player/pages/home/tabs/downloads_tab.dart';
 import 'package:movie_player/pages/home/tabs/folder_tab.dart';
 import 'package:movie_player/pages/home/tabs/history_tab.dart';
 import 'package:movie_player/pages/home/tabs/network_tab.dart';
 import 'package:movie_player/pages/home/tabs/web_page_tab.dart';
+import 'package:movie_player/state/app_providers.dart';
+import 'package:movie_player/state/browser_provider.dart';
 
 /// The landing page: a bottom navigation bar over the five tab views —
 /// pick a folder, play a network video, browse the web, manage
@@ -16,26 +19,30 @@ import 'package:movie_player/pages/home/tabs/web_page_tab.dart';
 ///
 /// Only the tab in front is built: switching builds the next one and
 /// lets the previous go — nothing is stacked behind the tab showing,
-/// so a tab starts fresh when you come back to it.
+/// so a tab starts fresh when you come back to it. The browser is the
+/// one exception: once its tab has been opened it stays in the tree
+/// for the rest of the run and merely steps off stage
+/// ([Offstage]) while another tab is in front, so the pages it holds
+/// — and everything around them — survive a switch away and back
+/// ([BrowserState.live]).
+///
+/// Which tab is showing lives in [homeTabProvider] rather than in this
+/// state: the page rebuilds freely and anything else in the app can
+/// move to a tab.
 ///
 /// The system back button belongs to the browser first: while the
 /// "Web page" tab has a previous link, back steps into it. With no
 /// previous link (or on any other tab) back goes to the first tab —
 /// the Folder one — and only a press on that first tab leaves the
 /// app ([WebPageTabState.goBack]).
-class HomePage extends StatefulWidget {
-  const HomePage({super.key, required this.onToggleTheme});
-
-  final VoidCallback onToggleTheme;
+class HomePage extends ConsumerStatefulWidget {
+  const HomePage({super.key});
 
   @override
-  State<HomePage> createState() => _HomePageState();
+  ConsumerState<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> {
-  /// Which tab is showing.
-  var _tabIndex = 0;
-
+class _HomePageState extends ConsumerState<HomePage> {
   /// The first tab, "Folder": back always lands here first.
   static const _folderTabIndex = 0;
 
@@ -48,6 +55,20 @@ class _HomePageState extends State<HomePage> {
 
   @override
   Widget build(BuildContext context) {
+    final tabIndex = ref.watch(homeTabProvider);
+
+    // Picking the browser's tab for the first time brings the browser
+    // into the tree; from then on it never leaves it again.
+    ref.listen(homeTabProvider, (previous, next) {
+      if (next == _webTabIndex) ref.read(browserProvider.notifier).markLive();
+    });
+
+    // Built once the browser has been opened — or the moment its tab
+    // is in front — and kept from then on.
+    final browserLive =
+        ref.watch(browserProvider.select((state) => state.live)) ||
+            tabIndex == _webTabIndex;
+
     return PopScope(
       // Nothing pops this route by itself: [_handleBack] decides
       // what every press of the system back button does.
@@ -59,13 +80,14 @@ class _HomePageState extends State<HomePage> {
       child: Scaffold(
         // The app bar belongs to the folder tab only; the other tabs
         // make the full height their own.
-        appBar: _tabIndex == _folderTabIndex
+        appBar: tabIndex == _folderTabIndex
             ? AppBar(
                 title: const Text('MPlayer'),
                 centerTitle: true,
                 actions: [
                   IconButton(
-                    onPressed: widget.onToggleTheme,
+                    onPressed: () =>
+                        ref.read(themeModeProvider.notifier).toggle(),
                     icon: Icon(
                       Theme.of(context).brightness == Brightness.dark
                           ? Icons.light_mode_rounded
@@ -81,22 +103,41 @@ class _HomePageState extends State<HomePage> {
         body: SafeArea(
           top: true,
           bottom: false,
-          // The tab in front and nothing else: the one that was
-          // showing is let go instead of being stacked behind it.
-          child: switch (_tabIndex) {
-            0 => const FolderTab(),
-            1 => const NetworkTab(),
-            2 => WebPageTab(key: _webKey),
-            3 => const DownloadsTab(),
-            _ => const HistoryTab(),
-          },
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              // The tab in front — the browser has a layer of its own
+              // below, so this is nothing while it shows.
+              switch (tabIndex) {
+                0 => const FolderTab(),
+                1 => const NetworkTab(),
+                3 => const DownloadsTab(),
+                4 => const HistoryTab(),
+                _ => const SizedBox.shrink(),
+              },
+              // The browser joins the tree the first time its tab is
+              // picked and never leaves it again: off stage — and
+              // deaf to touches — while another tab is in front, so
+              // its pages keep every state they had.
+              if (browserLive)
+                Positioned.fill(
+                  child: IgnorePointer(
+                    ignoring: tabIndex != _webTabIndex,
+                    child: Offstage(
+                      offstage: tabIndex != _webTabIndex,
+                      child: WebPageTab(key: _webKey),
+                    ),
+                  ),
+                ),
+            ],
+          ),
         ),
         bottomNavigationBar: NavigationBar(
-          selectedIndex: _tabIndex,
+          selectedIndex: tabIndex,
           onDestinationSelected: (index) {
             // A hidden tab must not keep the keyboard for its inputs.
             FocusManager.instance.primaryFocus?.unfocus();
-            setState(() => _tabIndex = index);
+            ref.read(homeTabProvider.notifier).state = index;
           },
           destinations: const [
             NavigationDestination(
@@ -134,14 +175,14 @@ class _HomePageState extends State<HomePage> {
   /// that first tab leaves the app. Dialogs and sheets above this
   /// page are popped by the navigator before this is ever asked.
   void _handleBack() {
-    if (_tabIndex == _webTabIndex &&
-        (_webKey.currentState?.goBack() ?? false)) {
+    final tabIndex = ref.read(homeTabProvider);
+    if (tabIndex == _webTabIndex && (_webKey.currentState?.goBack() ?? false)) {
       return;
     }
-    if (_tabIndex != _folderTabIndex) {
+    if (tabIndex != _folderTabIndex) {
       // A hidden tab must not keep the keyboard for its inputs.
       FocusManager.instance.primaryFocus?.unfocus();
-      setState(() => _tabIndex = _folderTabIndex);
+      ref.read(homeTabProvider.notifier).state = _folderTabIndex;
       return;
     }
     // First tab of the first route: nothing to pop back to, so leave.

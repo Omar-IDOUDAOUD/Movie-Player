@@ -5,12 +5,14 @@ import 'dart:math' show max, min;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:movie_player/state/watch_history_provider.dart';
 import 'package:movie_player/watch_history.dart';
 import 'package:video_player/video_player.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 /// Plays a video from a local [videoFile] or from a network [videoUri].
-class PlayerPage extends StatefulWidget {
+class PlayerPage extends ConsumerStatefulWidget {
   const PlayerPage({
     super.key,
     this.videoFile,
@@ -38,11 +40,18 @@ class PlayerPage extends StatefulWidget {
   final PlayerSettings? settings;
 
   @override
-  State<PlayerPage> createState() => _PlayerPageState();
+  ConsumerState<PlayerPage> createState() => _PlayerPageState();
 }
 
-class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
+class _PlayerPageState extends ConsumerState<PlayerPage>
+    with WidgetsBindingObserver {
   late final VideoPlayerController _controller;
+
+  /// The watch-history writer, read once while this page is still
+  /// mounted. [dispose] records the last position through it, and by
+  /// then the element is already deactivated, where touching `ref`
+  /// would throw — the notifier itself outlives the page.
+  late final WatchHistoryNotifier _historyNotifier;
 
   /// Initialized once in [initState], building must not start it again.
   late final Future<void> _initialization;
@@ -72,6 +81,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     ]);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     _settings = widget.settings?.copy() ?? PlayerSettings();
+    _historyNotifier = ref.read(watchHistoryProvider.notifier);
     _controller = widget.videoFile != null
         ? VideoPlayerController.file(widget.videoFile!)
         : VideoPlayerController.networkUrl(widget.videoUri!);
@@ -119,7 +129,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       if (durationMs <= 0) return;
 
       WatchHistoryEntry? saved;
-      for (final entry in await WatchHistory.load()) {
+      // The provider is the one place the list lives: it is already
+      // loaded when something else has read it, and reads storage on
+      // the first open either way.
+      for (final entry in await ref.read(watchHistoryProvider.future)) {
         if (entry.uri == _historyUri) {
           saved = entry;
           break;
@@ -186,7 +199,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       if (durationMs <= 0 || positionMs < 1000) return;
       if (onlyIfMoved && positionMs == _lastRecordedMs) return;
 
-      await WatchHistory.record(
+      await _historyNotifier.record(
         WatchHistoryEntry(
           uri: _historyUri,
           title: _title,

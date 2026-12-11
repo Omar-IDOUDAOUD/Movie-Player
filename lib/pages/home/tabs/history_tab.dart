@@ -3,7 +3,9 @@ import 'dart:typed_data';
 
 import 'package:fc_native_video_thumbnail/fc_native_video_thumbnail.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:movie_player/pages/player/player_page.dart';
+import 'package:movie_player/state/watch_history_provider.dart';
 import 'package:movie_player/watch_history.dart';
 
 /// The "History" tab: the videos the user played, with the last watch
@@ -13,30 +15,25 @@ import 'package:movie_player/watch_history.dart';
 /// duration, how far the user got and — when the video came from a
 /// web page — the page it was found on. Tapping one resumes it in
 /// the [PlayerPage] with everything the entry saved.
-class HistoryTab extends StatefulWidget {
+///
+/// The list itself lives in [watchHistoryProvider], so it stays
+/// current while this tab is on screen: the player writes through
+/// the same provider when it records a watch.
+class HistoryTab extends ConsumerStatefulWidget {
   const HistoryTab({super.key});
 
   @override
-  State<HistoryTab> createState() => _HistoryTabState();
+  ConsumerState<HistoryTab> createState() => _HistoryTabState();
 }
 
-class _HistoryTabState extends State<HistoryTab> {
+class _HistoryTabState extends ConsumerState<HistoryTab> {
   static final _fcThumbnail = FcNativeVideoThumbnail();
-
-  late Future<List<WatchHistoryEntry>> _history;
 
   /// One future per video, so a thumbnail is generated at most once.
   final Map<String, Future<Uint8List?>> _thumbnailCache = {};
 
-  @override
-  void initState() {
-    super.initState();
-    _history = WatchHistory.load();
-  }
-
-  /// Opens [entry] in the player and refreshes the list when coming back,
-  /// so the newest watch position is shown. Everything the entry saved —
-  /// its name, the page it came from and the player settings — travels
+  /// Opens [entry] in the player. Everything the entry saved — its
+  /// name, the page it came from and the player settings — travels
   /// along, so the next watch keeps them.
   Future<void> _open(WatchHistoryEntry entry) async {
     final uri = Uri.tryParse(entry.uri);
@@ -64,10 +61,10 @@ class _HistoryTabState extends State<HistoryTab> {
       context,
       MaterialPageRoute(builder: (_) => player),
     );
-    if (!mounted) return;
-    setState(() {
-      _history = WatchHistory.load();
-    });
+    // Nothing to reload on the way back: the player records through
+    // [watchHistoryProvider], so the list this tab watches already
+    // holds the new watch position — and holds it the moment the
+    // write lands, rather than only when this route is popped.
   }
 
   /// Generates a thumbnail, or returns null when the platform can't.
@@ -188,31 +185,27 @@ class _HistoryTabState extends State<HistoryTab> {
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<List<WatchHistoryEntry>>(
-      future: _history,
-      builder: (context, snapshot) {
-        final entries = snapshot.data ?? const <WatchHistoryEntry>[];
+    return ref.watch(watchHistoryProvider).when(
+          loading: () => const Center(
+            child: SizedBox.square(
+              dimension: 35,
+              child: CircularProgressIndicator(),
+            ),
+          ),
+          // A history that cannot be read shows as no history: the
+          // same thing the old future did when it failed.
+          error: (error, stackTrace) => _buildEmpty(),
+          data: (entries) {
+            if (entries.isEmpty) return _buildEmpty();
 
-        if (entries.isEmpty) {
-          if (snapshot.connectionState == ConnectionState.waiting) {
-            return const Center(
-              child: SizedBox.square(
-                dimension: 35,
-                child: CircularProgressIndicator(),
+            return ListView.builder(
+              itemCount: entries.length,
+              itemBuilder: (context, index) => _buildEntry(
+                context,
+                entries[index],
               ),
             );
-          }
-          return _buildEmpty();
-        }
-
-        return ListView.builder(
-          itemCount: entries.length,
-          itemBuilder: (context, index) => _buildEntry(
-            context,
-            entries[index],
-          ),
+          },
         );
-      },
-    );
   }
 }

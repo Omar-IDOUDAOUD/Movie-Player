@@ -1,17 +1,17 @@
 import 'dart:collection';
-import 'dart:developer';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:movie_player/ad_filter.dart';
-import 'package:movie_player/browser_history.dart';
 import 'package:movie_player/download_manager.dart';
 import 'package:movie_player/link_parser.dart';
 import 'package:movie_player/pages/player/player_page.dart';
 import 'package:movie_player/quality_picker.dart';
+import 'package:movie_player/state/browser_provider.dart';
 import 'package:movie_player/video_requests.dart';
 
 /// The "Web page" tab: a small browser.
@@ -22,6 +22,13 @@ import 'package:movie_player/video_requests.dart';
 /// top), an address field that also searches Google, and the usual
 /// navigation controls. Long-pressing a link offers to open it in a
 /// new tab or to copy it.
+///
+/// The pages themselves — which are open, which one is in front, what
+/// each one found — are not this widget's to hold: they live in
+/// [browserProvider], and the history in [browserHistoryProvider], so
+/// they outlive any view of them. This state keeps only what belongs
+/// to the frame around them (the address field, its focus) and reads
+/// the rest from the providers on every build.
 ///
 /// The top bar (strip + address field) floats over the page: it shows
 /// while the page sits at its top and snaps away as soon as the user
@@ -36,12 +43,12 @@ import 'package:movie_player/video_requests.dart';
 /// history and a share action.
 ///
 /// The menu's history is every page that finished loading here,
-/// newest first and kept across restarts ([BrowserHistory]); tapping
-/// one opens it in the page in front. Share hands the address of the
-/// page in front to Android's share sheet, so it reaches any other
-/// app. The system back button asks the browser for a previous link
-/// first ([WebPageTabState.goBack]), so a page can be stepped out of
-/// without leaving the app.
+/// newest first and kept across restarts; tapping one opens it in the
+/// page in front. Share hands the address of the page in front to
+/// Android's share sheet, so it reaches any other app. The system back
+/// button asks the browser for a previous link first
+/// ([WebPageTabState.goBack]), so a page can be stepped out of without
+/// leaving the app.
 ///
 /// Every resource a page loads is watched ([isVideoRequest]): every
 /// find is remembered on its tab, and the tab in front offers its
@@ -51,89 +58,37 @@ import 'package:movie_player/video_requests.dart';
 /// page. Playing one stops the media of every open page and hands the
 /// address to the app's own player, remembered in history under the
 /// page's title.
-class WebPageTab extends StatefulWidget {
+class WebPageTab extends ConsumerStatefulWidget {
   const WebPageTab({super.key});
 
   @override
-  State<WebPageTab> createState() => WebPageTabState();
+  ConsumerState<WebPageTab> createState() => WebPageTabState();
 }
 
-/// One open browser page.
-class _BrowserTab {
-  _BrowserTab({required this.id, required this.url});
-
-  /// Number of the tab, stable for its lifetime (chips key on it).
-  final int id;
-
-  /// The address the field shows and the page loads.
-  String url;
-
-  /// Page title for the chip, empty until the page reports one.
-  String title = '';
-
-  /// Load progress 0-100; starts at 100 so no bar shows up before
-  /// anything is loading.
-  int progress = 100;
-
-  bool canGoBack = false;
-  bool canGoForward = false;
-
-  /// Last scroll position the page reported, in css pixels.
-  // int scrollY = 0;
-
-  /// The position the top bar last snapped at; the bar toggles once
-  /// the page has moved far enough away from it.
-  // int scrollAnchor = 0;
-
-  /// Set once the platform web view for this tab exists.
-  InAppWebViewController? controller;
-
-  /// Every video address found while this tab was open, oldest first
-  /// and once per address — the list behind the count badge and the
-  /// bottom sheet. It outlives the offer: dismissing the card does
-  /// not take a video off it.
-  final Set<String> videos = {};
-
-  /// The video this tab currently offers on its card at the bottom
-  /// of the viewport, or null: always the newest find, cleared when
-  /// the card is played, dismissed or the page navigates. Stored per
-  /// tab, so switching away and back brings an unplayed offer up
-  /// again.
-  String? offerUrl;
-}
-
-class WebPageTabState extends State<WebPageTab> {
-  static const _homeUrl = 'https://www.google.com';
-
-  /// Every page of the browser, oldest first; never empty (closing the
-  /// last one starts a fresh one).
-  final List<_BrowserTab> _tabs = [_BrowserTab(id: 0, url: _homeUrl)];
-
-  var _activeId = 0;
-  var _nextTabId = 1;
-
-  bool _hideNextToasts = false;
-
-  final TextEditingController _addressController = TextEditingController();
-  final FocusNode _addressFocus = FocusNode();
-
-  _BrowserTab get _activeTab => _tabs.firstWhere(
-        (tab) => tab.id == _activeId,
-        orElse: () => _tabs.first,
-      );
-
+class WebPageTabState extends ConsumerState<WebPageTab> {
   /// A real web view only exists on mobile; everywhere else (widget
   /// tests, desktop runs) the chrome still builds and shows a notice.
   bool get _hasWebView => Platform.isAndroid || Platform.isIOS;
 
-  /// How far the page must move before the bar snaps, in logical
-  /// pixels. The web view reports raw device pixels, so this is scaled
-  /// by the device pixel ratio — a bare "16" would be ~5dp on a 3x
-  /// screen and make the bar flip on every scroll wobble.
+  /// Set once the offer card has been dismissed, so a page raising
+  /// the same address again does not pop it straight back up.
+  var _hideNextToasts = false;
+
+  final TextEditingController _addressController = TextEditingController();
+  final FocusNode _addressFocus = FocusNode();
+
+  /// Where Android listens for a share request: the system share
+  /// sheet, opened by the menu's Share item.
+  static const _shareChannel = MethodChannel('movie_player/share');
+
+  // How far the page must move before the bar snaps, in logical
+  // pixels. The web view reports raw device pixels, so this is scaled
+  // by the device pixel ratio — a bare "16" would be ~5dp on a 3x
+  // screen and make the bar flip on every scroll wobble.
   // static const _snapThreshold = 56.0;
 
-  /// Minimum time between two snaps: flipping again while the bar is
-  /// still animating reads as a glitch.
+  // Minimum time between two snaps: flipping again while the bar is
+  // still animating reads as a glitch.
   // static const _snapCooldown = Duration(milliseconds: 300);
 
   // static const _barAnimDuration = Duration(milliseconds: 180);
@@ -143,22 +98,6 @@ class WebPageTabState extends State<WebPageTab> {
 
   // /// Whether the floating top bar currently covers the page.
   // var _barShown = true;
-
-  /// Whether ad requests are blocked and ad leftovers hidden.
-  var _adBlockOn = true;
-
-  /// Every page that finished loading in this browser, for the
-  /// menu's history sheet.
-  final BrowserHistory _history = BrowserHistory();
-
-  /// Where Android listens for a share request: the system share
-  /// sheet, opened by the menu's Share item.
-  static const _shareChannel = MethodChannel('movie_player/share');
-
-  // bool get _canSnap {
-  //   final last = _lastSnap;
-  //   return last == null || DateTime.now().difference(last) >= _snapCooldown;
-  // }
 
   /// Tells every frame of every page to report when an input inside it
   /// takes focus (iframes included), so the address field lets go.
@@ -211,8 +150,8 @@ try {
     forMainFrameOnly: false,
   );
 
-  /// Brings the top bar back and remembers where the page stands now,
-  /// so the next scroll decides from the current position.
+  // /// Brings the top bar back and remembers where the page stands now,
+  // /// so the next scroll decides from the current position.
   // void _showTopBar() {
   //   final tab = _activeTab;
   //   tab.scrollAnchor = tab.scrollY;
@@ -221,11 +160,11 @@ try {
   //   setState(() => _barShown = true);
   // }
 
-  /// Flips the bar and restarts the snap cooldown. A snap that is
-  /// still cooling down re-arms its anchor instead, so the same
-  /// movement decides again one threshold later — nothing is lost and
-  /// nothing flips twice in a row.
-  // void _snap({required bool shown, required _BrowserTab tab, required int y}) {
+  // /// Flips the bar and restarts the snap cooldown. A snap that is
+  // /// still cooling down re-arms its anchor instead, so the same
+  // /// movement decides again one threshold later — nothing is lost and
+  // /// nothing flips twice in a row.
+  // void _snap({required bool shown, required BrowserTab tab, required int y}) {
   //   if (!_canSnap) {
   //     tab.scrollAnchor = y;
   //     return;
@@ -235,9 +174,9 @@ try {
   //   setState(() => _barShown = shown);
   // }
 
-  /// Snaps the top bar with the page: away on the way down, back on
-  /// the way up (or at the very top). Only the visible tab drives it.
-  // void _handleScroll(_BrowserTab tab, int y) {
+  // /// Snaps the top bar with the page: away on the way down, back on
+  // /// the way up (or at the very top). Only the visible tab drives it.
+  // void _handleScroll(BrowserTab tab, int y) {
   //   if (!mounted || !_tabs.contains(tab)) return;
   //   tab.scrollY = y;
   //   if (tab.id != _activeId) return;
@@ -281,15 +220,10 @@ try {
   @override
   void initState() {
     super.initState();
-    _addressController.text = _activeTab.url;
-    _loadHistory();
-  }
-
-  /// Brings back the pages the last run visited, so the sheet has
-  /// them from the first opening on.
-  Future<void> _loadHistory() async {
-    await _history.load();
-    if (mounted) setState(() {});
+    _addressController.text = ref.read(browserProvider).active.url;
+    // Brings back the pages the last run visited, so the sheet has
+    // them from the first opening on.
+    ref.read(browserHistoryProvider.notifier).load();
   }
 
   @override
@@ -299,41 +233,39 @@ try {
     super.dispose();
   }
 
+  // The three reads below always speak for the frame being built:
+  // [build] watches [browserProvider], so every change rebuilds and
+  // these can never hand out a stale page.
+
+  /// Every page of the browser, oldest first; never empty (closing
+  /// the last one starts a fresh one).
+  List<BrowserTab> get _tabs => ref.read(browserProvider).tabs;
+
+  /// The page in front.
+  BrowserTab get _activeTab => ref.read(browserProvider).active;
+
+  /// Whether ad requests are blocked and ad leftovers hidden.
+  bool get _adBlockOn => ref.read(browserProvider).adBlockOn;
+
   // ---------------------------------------------------------------- tabs
 
-  void _newTab({String url = _homeUrl}) {
-    final tab = _BrowserTab(id: _nextTabId++, url: url);
-    setState(() {
-      _tabs.add(tab);
-      _activeId = tab.id;
-    });
+  void _newTab({String url = BrowserNotifier.homeUrl}) {
+    ref.read(browserProvider.notifier).newTab(url: url);
     // _showTopBar();
     _syncAddress();
   }
 
-  void _closeTab(_BrowserTab tab) {
-    final index = _tabs.indexOf(tab);
-    if (index < 0) return;
-
-    setState(() {
-      _tabs.removeAt(index);
-      if (_tabs.isEmpty) {
-        _tabs.add(_BrowserTab(id: _nextTabId++, url: _homeUrl));
-      }
-      if (_activeId == tab.id) {
-        // The page that takes the closed one's place becomes active.
-        _activeId = _tabs[index < _tabs.length ? index : _tabs.length - 1].id;
-      }
-    });
+  void _closeTab(BrowserTab tab) {
+    ref.read(browserProvider.notifier).closeTab(tab.id);
     _syncAddress();
   }
 
   void _selectTab(int id) {
-    if (id == _activeId) return;
+    if (id == ref.read(browserProvider).activeId) return;
     // The offer travels with its tab: what the viewport shows is
     // whatever the tab in front holds, so coming back to a page
     // brings its unplayed offer up again.
-    setState(() => _activeId = id);
+    ref.read(browserProvider.notifier).selectTab(id);
     // _showTopBar();
     _syncAddress();
   }
@@ -354,24 +286,22 @@ try {
     if (target == null) return;
 
     _addressFocus.unfocus();
-    final tab = _activeTab;
     final address = target.toString();
-    setState(() {
-      tab.url = address;
-      // Show the resolved address right away, like a browser does.
-      _addressController.text = address;
-      // Without a web view nothing will report progress back.
-      if (tab.controller != null) tab.progress = 0;
-    });
+    // Show the resolved address right away, like a browser does.
+    _addressController.text = address;
+    final id = ref.read(browserProvider).active.id;
+    ref.read(browserProvider.notifier).loadRequested(id, address);
     // _showTopBar();
 
-    final controller = tab.controller;
-    // Not created yet: it loads [tab.url] as soon as it is.
+    // Not created yet: it loads the address as soon as it is.
+    final controller = ref.read(browserProvider).tabById(id)?.controller;
     if (controller == null) return;
     try {
-      await controller.loadUrl(urlRequest: URLRequest(url: WebUri(tab.url)));
+      await controller.loadUrl(urlRequest: URLRequest(url: WebUri(address)));
     } catch (_) {
-      if (mounted) setState(() => tab.progress = 100);
+      if (mounted) {
+        ref.read(browserProvider.notifier).progressChanged(id, 100);
+      }
     }
   }
 
@@ -390,77 +320,52 @@ try {
 
   // ------------------------------------------------------- web view glue
 
-  void _handleLoadStart(_BrowserTab tab, String? url) {
-    if (!mounted || !_tabs.contains(tab)) return;
-    setState(() {
-      tab.progress = 0;
-      if (url != null && url.isNotEmpty) tab.url = url;
-      // The page the offer was made for is going away. The found
-      // videos stay: the list belongs to the tab, not the page.
-      tab.offerUrl = null;
-    });
-    if (tab.id == _activeId) {
+  void _handleLoadStart(BrowserTab tab, String? url) {
+    if (!mounted) return;
+    ref.read(browserProvider.notifier).loadStarted(tab.id, url);
+    if (tab.id == ref.read(browserProvider).activeId) {
       // _showTopBar();
       _syncAddress();
     }
   }
 
-  void _handleLoadStop(_BrowserTab tab, String? url) {
-    if (!mounted || !_tabs.contains(tab)) return;
-    setState(() {
-      tab.progress = 100;
-      if (url != null && url.isNotEmpty) tab.url = url;
-    });
-    if (tab.id == _activeId) _syncAddress();
-    _refreshNavState(tab);
-    _rememberPage(tab);
+  void _handleLoadStop(BrowserTab tab, String? url) {
+    if (!mounted) return;
+    // Progress, address and the line in the browser's history all
+    // follow from the page finishing.
+    ref.read(browserProvider.notifier).loadStopped(tab.id, url);
+    if (tab.id == ref.read(browserProvider).activeId) _syncAddress();
+    _refreshNavState(tab.id);
   }
 
-  /// Puts the page that just finished on the browser's history:
-  /// real pages only — blank tabs and `about:` pages are no use to
-  /// anyone coming back later.
-  void _rememberPage(_BrowserTab tab) {
-    final uri = Uri.tryParse(tab.url);
-    if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
-      return;
-    }
-    _history.record(tab.url, title: tab.title);
+  void _handleProgress(BrowserTab tab, int progress) {
+    ref.read(browserProvider.notifier).progressChanged(tab.id, progress);
   }
 
-  void _handleProgress(_BrowserTab tab, int progress) {
-    if (!mounted || !_tabs.contains(tab) || tab.progress == progress) return;
-    setState(() => tab.progress = progress);
+  void _handleTitle(BrowserTab tab, String? title) {
+    ref.read(browserProvider.notifier).titleChanged(tab.id, title);
   }
 
-  void _handleTitle(_BrowserTab tab, String? title) {
-    if (!mounted || !_tabs.contains(tab)) return;
-    setState(() => tab.title = title ?? '');
-    // The title usually lands after the page finished loading, so
-    // the entry recorded at load time gets it here.
-    if (tab.title.isNotEmpty) _history.updateTitle(tab.url, tab.title);
-  }
-
-  void _handleHistory(_BrowserTab tab, String? url) {
-    if (!mounted || !_tabs.contains(tab)) return;
-    setState(() {
-      if (url != null && url.isNotEmpty) tab.url = url;
-    });
-    if (tab.id == _activeId) _syncAddress();
-    _refreshNavState(tab);
+  void _handleHistory(BrowserTab tab, String? url) {
+    if (!mounted) return;
+    ref.read(browserProvider.notifier).historyChanged(tab.id, url);
+    if (tab.id == ref.read(browserProvider).activeId) _syncAddress();
+    _refreshNavState(tab.id);
   }
 
   /// Reads after a navigation whether the page can step back/forward.
-  Future<void> _refreshNavState(_BrowserTab tab) async {
-    final controller = tab.controller;
+  Future<void> _refreshNavState(int id) async {
+    final controller = ref.read(browserProvider).tabById(id)?.controller;
     if (controller == null) return;
     try {
       final back = await controller.canGoBack();
       final forward = await controller.canGoForward();
-      if (!mounted || !_tabs.contains(tab)) return;
-      setState(() {
-        tab.canGoBack = back;
-        tab.canGoForward = forward;
-      });
+      if (!mounted) return;
+      ref.read(browserProvider.notifier).navStateChanged(
+            id,
+            canGoBack: back,
+            canGoForward: forward,
+          );
     } catch (_) {
       // The web view went away while it was being asked.
     }
@@ -500,10 +405,10 @@ try {
       isScrollControlled: true,
       constraints:
           BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .7),
-      builder: (sheetContext) {
-        var entries = _history.entries;
-        return StatefulBuilder(
-          builder: (context, setSheetState) => SafeArea(
+      builder: (sheetContext) => Consumer(
+        builder: (context, ref, child) {
+          final entries = ref.watch(browserHistoryProvider);
+          return SafeArea(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -520,8 +425,9 @@ try {
                       if (entries.isNotEmpty)
                         TextButton(
                           onPressed: () async {
-                            await _history.clear();
-                            setSheetState(() => entries = _history.entries);
+                            await ref
+                                .read(browserHistoryProvider.notifier)
+                                .clear();
                           },
                           child: const Text('Clear'),
                         ),
@@ -569,23 +475,21 @@ try {
                   ),
               ],
             ),
-          ),
-        );
-      },
+          );
+        },
+      ),
     );
   }
 
   /// Opens a remembered page in the page in front, the way typing
   /// its address would.
   void _openFromHistory(String url) {
-    final tab = _activeTab;
-    setState(() {
-      tab.url = url;
-      tab.title = '';
-      tab.offerUrl = null;
-      // Without a web view nothing will report progress back.
-      if (tab.controller != null) tab.progress = 0;
-    });
+    final id = ref.read(browserProvider).active.id;
+    ref.read(browserProvider.notifier).loadRequested(
+          id,
+          url,
+          clearTitle: true,
+        );
     _syncAddress();
     _onController(
       (controller) => controller.loadUrl(
@@ -638,38 +542,6 @@ try {
 
   // ------------------------------------------------------- video offer
 
-  /// A resource the page finished loading: when it looks like a
-  /// video, remember it for its tab and offer it at the bottom of
-  /// the viewport.
-  ///
-  /// Every tab collects, so a page finishing in the background is
-  /// not lost. An address already known — offered, played or
-  /// dismissed — does not raise the card again: an HLS stream
-  /// re-requests its manifest every few seconds. A new find always
-  /// replaces the card that is up. An ad's video is never the page's
-  /// video, so it is skipped while ad blocking is on.
-  void _handleResource(_BrowserTab tab, LoadedResource resource) {
-    // log("RESOURCE : ${resource.toMap()}");
-    if (!mounted || !_tabs.contains(tab)) return;
-
-    final url = resource.url?.toString();
-
-    if (url == null) return;
-    if (!isVideoRequest(url)) return;
-
-    final uri = Uri.tryParse(url);
-    if (uri == null) return;
-    if (_adBlockOn && blocksAdUrl(uri)) return;
-
-    setState(() {
-      tab.videos
-        ..removeWhere((element) => cleanUrl(element) == cleanUrl(url))
-        ..add(url);
-      tab.offerUrl = url;
-    });
-    log("EXTRACTED VIDEO : $url");
-  }
-
   /// Plays [url] in the app's player after stopping the media of
   /// every open page — background tabs included, they can keep
   /// playing under the player. History remembers the video under its
@@ -678,7 +550,8 @@ try {
   Future<void> _playVideo(String url) async {
     final uri = Uri.tryParse(url);
     if (uri == null) return;
-    final title = _activeTab.title;
+    final active = _activeTab;
+    final title = active.title;
 
     await _pauseAllPages();
 
@@ -688,7 +561,7 @@ try {
       MaterialPageRoute(
         builder: (_) => PlayerPage(
           videoUri: uri,
-          webPageUrl: _activeTab.url,
+          webPageUrl: active.url,
           webPageTitle: title.isNotEmpty ? title : null,
         ),
       ),
@@ -697,19 +570,19 @@ try {
 
   /// Plays what the card offers and lets the card go.
   Future<void> _playOfferedVideo() async {
-    final tab = _activeTab;
-    final url = tab.offerUrl;
+    final active = _activeTab;
+    final url = active.offerUrl;
     if (url == null) return;
-    setState(() => tab.offerUrl = null);
+    ref.read(browserProvider.notifier).clearOffer(active.id);
     await _playVideo(url);
   }
 
   /// Hides the card; the video stays on the tab's list.
   void _dismissOffer() {
     _hideNextToasts = true;
-    final tab = _activeTab;
-    if (tab.offerUrl == null) return;
-    setState(() => tab.offerUrl = null);
+    final active = _activeTab;
+    if (active.offerUrl == null) return;
+    ref.read(browserProvider.notifier).clearOffer(active.id);
   }
 
   /// Hands [url] to the downloader, which fetches it in pieces and
@@ -753,11 +626,12 @@ try {
     String? quality,
     String? nameHint,
   }) async {
-    final title = _activeTab.title;
+    final active = _activeTab;
+    final title = active.title;
     await DownloadManager.instance.start(
       url,
       pageTitle: title.isNotEmpty ? title : null,
-      pageUrl: _activeTab.url,
+      pageUrl: active.url,
       quality: quality,
       nameHint: nameHint,
     );
@@ -772,8 +646,10 @@ try {
   /// Plays a video picked from the list; its card, if that is what
   /// is up, has been used.
   Future<void> _playFromSheet(String url) async {
-    final tab = _activeTab;
-    if (tab.offerUrl == url) setState(() => tab.offerUrl = null);
+    final active = _activeTab;
+    if (active.offerUrl == url) {
+      ref.read(browserProvider.notifier).clearOffer(active.id);
+    }
     await _playVideo(url);
   }
 
@@ -868,11 +744,8 @@ try {
   /// view to report one, so they call this directly.
   @visibleForTesting
   void debugShowVideoOffer(String url) {
-    final tab = _activeTab;
-    setState(() {
-      if (!tab.videos.contains(url)) tab.videos.add(url);
-      tab.offerUrl = url;
-    });
+    final id = ref.read(browserProvider).active.id;
+    ref.read(browserProvider.notifier).debugOffer(id, url);
   }
 
   /// Pretends the page in front has a previous link, which only a
@@ -880,7 +753,8 @@ try {
   /// back button handed over to the browser.
   @visibleForTesting
   void debugSetCanGoBack(bool value) {
-    setState(() => _activeTab.canGoBack = value);
+    final id = ref.read(browserProvider).active.id;
+    ref.read(browserProvider.notifier).debugSetCanGoBack(id, value);
   }
 
   /// `target="_blank"` and `window.open()`: keep the link inside the
@@ -976,32 +850,12 @@ try {
     }
   }
 
-  /// The web view's settings. The only piece that changes after
-  /// creation is the ad-blocking rule set, so the toggle hands this
-  /// same object back with a different [InAppWebViewSettings.contentBlockers]
-  /// — everything else must stay identical or it would reset.
-  InAppWebViewSettings _buildSettings() => InAppWebViewSettings(
-        // Let pages open their own windows: they become our tabs.
-        supportMultipleWindows: true,
-        javaScriptCanOpenWindowsAutomatically: true,
-        useShouldOverrideUrlLoading: true,
-        // Players must be able to start without a gesture so their
-        // video requests fire (the extractor relied on this too).
-        mediaPlaybackRequiresUserGesture: false,
-        // Report every resource the page loads, so videos can be
-        // offered. Kept explicit: the ad toggle re-sends this whole
-        // settings object and would drop anything left unset.
-        useOnLoadResource: true,
-        // Native rules stop ad hosts and ad paths on every request.
-        // (A Dart shouldInterceptRequest would disable this path.)
-        contentBlockers: _adBlockOn ? adContentBlockers() : const [],
-      );
+  // --------------------------------------------------------- ad blocking
 
-  /// Switches ad blocking: the open pages swap their native rules and
-  /// their style script follows the flag.
+  /// Switches ad blocking for every open page and pushes the new
+  /// rule set into the live web views.
   void _toggleAdBlock() {
-    setState(() => _adBlockOn = !_adBlockOn);
-    final on = _adBlockOn;
+    final on = ref.read(browserProvider.notifier).toggleAdBlock();
     for (final tab in List.of(_tabs)) {
       final controller = tab.controller;
       if (controller != null) _applyAdBlock(on, controller);
@@ -1023,7 +877,28 @@ try {
     }
   }
 
-  Widget _buildWebView(_BrowserTab tab) {
+  /// The web view's settings. The only piece that changes after
+  /// creation is the ad-blocking rule set, so the toggle hands this
+  /// same object back with a different [InAppWebViewSettings.contentBlockers]
+  /// — everything else must stay identical or it would reset.
+  InAppWebViewSettings _buildSettings() => InAppWebViewSettings(
+        // Let pages open their own windows: they become our tabs.
+        supportMultipleWindows: true,
+        javaScriptCanOpenWindowsAutomatically: true,
+        useShouldOverrideUrlLoading: true,
+        // Players must be able to start without a gesture so their
+        // video requests fire (the extractor relied on this too).
+        mediaPlaybackRequiresUserGesture: false,
+        // Report every resource the page loads, so videos can be
+        // offered. Kept explicit: the ad toggle re-sends this whole
+        // settings object and would drop anything left unset.
+        useOnLoadResource: true,
+        // Native rules stop ad hosts and ad paths on every request.
+        // (A Dart shouldInterceptRequest would disable this path.)
+        contentBlockers: _adBlockOn ? adContentBlockers() : const [],
+      );
+
+  Widget _buildWebView(BrowserTab tab) {
     return InAppWebView(
       key: ValueKey(tab.id),
       initialSettings: _buildSettings(),
@@ -1037,7 +912,7 @@ try {
         ),
       ]),
       onWebViewCreated: (controller) {
-        tab.controller = controller;
+        ref.read(browserProvider.notifier).setController(tab.id, controller);
         // An input focused inside the page releases the omnibox.
         controller.addJavaScriptHandler(
           handlerName: 'pageInputFocused',
@@ -1049,7 +924,8 @@ try {
         // Loading here instead of through an initial url means a tab
         // always opens the address it holds, even one entered before
         // the web view was created.
-        controller.loadUrl(urlRequest: URLRequest(url: WebUri(tab.url)));
+        final url = ref.read(browserProvider).tabById(tab.id)?.url ?? tab.url;
+        controller.loadUrl(urlRequest: URLRequest(url: WebUri(url)));
       },
       onLoadStart: (controller, url) => _handleLoadStart(tab, url?.toString()),
       onLoadStop: (controller, url) => _handleLoadStop(tab, url?.toString()),
@@ -1068,6 +944,22 @@ try {
       onCreateWindow: _onCreateWindow,
       onLongPressHitTestResult: _onLongPressHitTest,
     );
+  }
+
+  /// A resource the page finished loading: when it looks like a
+  /// video, remember it for its tab and offer it at the bottom of
+  /// the viewport.
+  ///
+  /// Every tab collects, so a page finishing in the background is
+  /// not lost. An address already known — offered, played or
+  /// dismissed — does not raise the card again: an HLS stream
+  /// re-requests its manifest every few seconds. A new find always
+  /// replaces the card that is up. An ad's video is never the page's
+  /// video, so it is skipped while ad blocking is on.
+  void _handleResource(BrowserTab tab, LoadedResource resource) {
+    final url = resource.url?.toString();
+    if (url == null) return;
+    ref.read(browserProvider.notifier).offerVideo(tab.id, url);
   }
 
   // ---------------------------------------------------------------- build
@@ -1136,8 +1028,8 @@ try {
     );
   }
 
-  Widget _buildTabChip(_BrowserTab tab) {
-    final active = tab.id == _activeId;
+  Widget _buildTabChip(BrowserTab tab) {
+    final active = tab.id == ref.read(browserProvider).activeId;
     final scheme = Theme.of(context).colorScheme;
     final host = Uri.tryParse(tab.url)?.host.replaceFirst('www.', '');
     final label = tab.title.isNotEmpty ? tab.title : (host ?? 'New tab');
@@ -1186,7 +1078,7 @@ try {
   ///
   /// Fixed at 56px so the bar's slide distance always matches the
   /// room reserved for it.
-  Widget _buildAddressBar(_BrowserTab active) {
+  Widget _buildAddressBar(BrowserTab active) {
     return SizedBox(
       height: 56,
       child: Padding(
@@ -1283,7 +1175,13 @@ try {
 
   @override
   Widget build(BuildContext context) {
-    final active = _activeTab;
+    // The history behind the menu's sheet: watched so a load from
+    // disk that lands after the first frame rebuilds the tab, and
+    // the sheet always opens on the saved list.
+    ref.watch(browserHistoryProvider);
+
+    final browser = ref.watch(browserProvider);
+    final active = browser.active;
 
     return Stack(
       children: [
@@ -1309,8 +1207,11 @@ try {
             Expanded(
               child: _hasWebView
                   ? IndexedStack(
-                      index: _tabs.indexWhere((tab) => tab.id == _activeId),
-                      children: [for (final tab in _tabs) _buildWebView(tab)],
+                      index:
+                          browser.tabs.indexWhere((tab) => tab.id == active.id),
+                      children: [
+                        for (final tab in browser.tabs) _buildWebView(tab)
+                      ],
                     )
                   : const _NoWebViewNotice(),
             ),

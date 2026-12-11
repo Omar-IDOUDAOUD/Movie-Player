@@ -20,11 +20,12 @@ notes :
 +++ Downloads
 <!-- + if possible, add quality set for download "m3u8", so once the user click on download, the app suggest the available qualities and he can select a quality to download
 + show all downloading details and parallel threads in downloads tab  -->
-+ add section "New Download" in downloads tab the user past the url in a field and start download it. also the field is automatically filled with the system clipboard content
++ add section "New Download" in downloads tab , the user past the url in a field and start download it. also the field is automatically filled with the system clipboard content
 + the possibility to play only the downloaded vedio part
 
 
 +++ Browser
++ Add Desktop resultion view
 <!-- + add three dotes menu near add tab button, the menu contain add items : blocker toggle, history, share -->
 <!-- + when trigger system back button , it should do back to previous link in browser -->
 <!-- + if the user click on system back icon, and the page has no previous link, then go to first app tab (Folder) -->

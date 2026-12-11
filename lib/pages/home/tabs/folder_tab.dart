@@ -1,18 +1,24 @@
 import 'package:dir_picker/dir_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:movie_player/folder_repo.dart';
 import 'package:movie_player/pages/folder_videos/folder_videos_page.dart';
 import 'package:movie_player/pages/home/tabs/tab_body.dart';
+import 'package:movie_player/state/saved_folders_provider.dart';
 
 /// The "Folder" tab: pick a folder and list the saved ones.
-class FolderTab extends StatefulWidget {
+///
+/// The saved list lives in [savedFoldersProvider], so picking a
+/// folder or losing access to one updates it here straight away —
+/// and coming back to this tab does not read it from disk again.
+class FolderTab extends ConsumerStatefulWidget {
   const FolderTab({super.key});
 
   @override
-  State<FolderTab> createState() => _FolderTabState();
+  ConsumerState<FolderTab> createState() => _FolderTabState();
 }
 
-class _FolderTabState extends State<FolderTab> {
+class _FolderTabState extends ConsumerState<FolderTab> {
   /// True while the folder picker is open, so the button can't be tapped
   /// twice (`DirPicker` rejects a second pick).
   bool _picking = false;
@@ -20,24 +26,13 @@ class _FolderTabState extends State<FolderTab> {
   /// True while a saved folder is being restored and listed.
   bool _restoring = false;
 
-  /// The folders picked in earlier sessions, shown as buttons.
-  List<SavedFolder> _savedFolders = const [];
-
-  @override
-  void initState() {
-    super.initState();
-    _loadSavedFolders();
-  }
-
-  /// Shows the folders saved in earlier sessions under "Picked folders".
-  Future<void> _loadSavedFolders() async {
-    final folders = await loadSavedFolders();
-    if (!mounted) return;
-    setState(() => _savedFolders = folders);
-  }
-
   @override
   Widget build(BuildContext context) {
+    // While the first read is still on its way there is nothing to
+    // show, which is what the tab showed before it had a list at all.
+    final savedFolders =
+        ref.watch(savedFoldersProvider).value ?? const <SavedFolder>[];
+
     return TabBody(
       children: [
         const Text('Play videos from folder'),
@@ -49,7 +44,7 @@ class _FolderTabState extends State<FolderTab> {
           icon: const Icon(Icons.folder_open_rounded),
           onPressed: _picking ? null : _pickFolder,
         ),
-        if (_savedFolders.isNotEmpty) ...[
+        if (savedFolders.isNotEmpty) ...[
           const SizedBox(height: 20),
           const Text('Picked folders'),
           const SizedBox(height: 8),
@@ -57,7 +52,7 @@ class _FolderTabState extends State<FolderTab> {
             spacing: 8,
             runSpacing: 8,
             children: [
-              for (final folder in _savedFolders)
+              for (final folder in savedFolders)
                 OutlinedButton.icon(
                   onPressed: _restoring ? null : () => _openSavedFolder(folder),
                   icon: const Icon(Icons.folder_rounded),
@@ -108,36 +103,31 @@ class _FolderTabState extends State<FolderTab> {
   /// Remembers the picked folder so it shows under "Picked folders".
   ///
   /// Folders without a persist token can't be restored later and are not
-  /// saved.
+  /// saved. The provider saves it and republishes the list — that
+  /// republication is what puts the new button on screen.
   Future<void> _savePickedFolder(PickedFolder folder) async {
     final token = folder.token;
     if (token == null) return;
 
+    // The caller checked `mounted` and nothing has been awaited since,
+    // so `ref` is still good here.
     final saved = SavedFolder(token: token, name: folder.name);
-    await rememberFolder(saved);
-    if (!mounted) return;
-    setState(() {
-      _savedFolders = [
-        ..._savedFolders.where((savedFolder) => savedFolder.token != token),
-        saved,
-      ];
-    });
+    await ref.read(savedFoldersProvider.notifier).remember(saved);
   }
 
   /// Restores a saved folder and opens the page listing its videos.
   Future<void> _openSavedFolder(SavedFolder folder) async {
+    // Read while the tab is definitely on screen: the restore below
+    // is awaited, and `ref` is unsafe once this widget is gone.
+    final folders = ref.read(savedFoldersProvider.notifier);
+
     setState(() => _restoring = true);
     try {
       final location = await DirPicker.restore(folder.token);
       if (location == null) {
         // Access to the folder was lost: drop it from the list.
-        await forgetFolder(folder.token);
+        await folders.forget(folder.token);
         if (!mounted) return;
-        setState(() {
-          _savedFolders = [
-            ..._savedFolders.where((saved) => saved.token != folder.token),
-          ];
-        });
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('This folder is no longer accessible')),
         );
